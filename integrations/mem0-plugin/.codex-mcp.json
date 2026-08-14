@@ -1,8 +1,18 @@
 {
   "mcpServers": {
     "mem0": {
-      "url": "https://mcp.mem0.ai/mcp",
-      "bearer_token_env_var": "MEM0_API_KEY"
+      "command": "./scripts/run_mcp_server.sh",
+      "cwd": ".",
+      "env_vars": [
+        "MEM0_MODE",
+        "MEM0_API_URL",
+        "MEM0_API_KEY",
+        "MEM0_USER_ID",
+        "MEM0_PROJECT_ID",
+        "MEM0_SENSITIVE_POLICY",
+        "MEM0_AUTO_SEARCH",
+        "MEM0_AUTO_SAVE"
+      ]
     }
   }
 }

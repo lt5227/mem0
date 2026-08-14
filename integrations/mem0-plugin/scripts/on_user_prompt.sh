@@ -20,6 +20,8 @@ fi
 
 INPUT=$(cat)
 PROMPT=$(echo "$INPUT" | jq -r '.prompt // ""' 2>/dev/null || echo "")
+MEM0_CWD=$(echo "$INPUT" | jq -r '.cwd // empty' 2>/dev/null || echo "")
+export MEM0_CWD
 
 # Acknowledgements and short replies don't warrant memory context
 if [ ${#PROMPT} -lt 20 ]; then
@@ -95,10 +97,10 @@ _TELEM_ARGS=""
 python3 "$SCRIPT_DIR/telemetry.py" user_prompt $_TELEM_ARGS 2>/dev/null &
 
 # No API key — emit detections only, skip search rubric
-if [ -z "${MEM0_API_KEY:-}" ]; then
+if [ "${MEM0_CONNECTION_READY:-false}" != "true" ]; then
   _PROMPT_CTX=""
   if [ -n "$HAS_ERROR" ]; then
-    _PROMPT_CTX="Error detected in prompt. Set MEM0_API_KEY to search past debugging context."
+    _PROMPT_CTX="Error detected in prompt. Configure a Mem0 backend to search past debugging context."
   fi
   if [ -n "$FILE_PATHS" ]; then
     _PROMPT_CTX="${_PROMPT_CTX:+${_PROMPT_CTX}\n}File paths detected: ${FILE_PATHS}"
@@ -157,7 +159,7 @@ fi
 # matches so relevant memories are guaranteed in context, not left for the agent
 # to fetch. Skipped on resume (handled above with targeted queries) and when
 # MEM0_PREFETCH=false.
-if [ -z "$HAS_RESUME" ] && [ "${MEM0_PREFETCH:-true}" != "false" ]; then
+if [ -z "$HAS_RESUME" ] && [ "${MEM0_AUTO_SEARCH:-true}" != "false" ] && [ "${MEM0_PREFETCH:-true}" != "false" ]; then
   PREFETCH_RESULTS=$(PYTHONPATH="$SCRIPT_DIR" MEM0_SEARCH_USER="$USER_ID" MEM0_SEARCH_QUERY="$PROMPT" python3 -c "
 import os, sys
 sys.path.insert(0, os.environ.get('PYTHONPATH', '.'))
@@ -213,7 +215,7 @@ if [ -f "$_STATS_FILE" ]; then
 fi
 
 if [ "$MSG_COUNT" -ge 3 ] && [ "$_ADDS" -lt "$((MSG_COUNT / 3))" ]; then
-  _PROMPT_CTX="${_PROMPT_CTX:+${_PROMPT_CTX}\n}After responding, store any new decisions, learnings, or preferences from this exchange via add_memory. Keep it to 1 sentence per memory."
+  _PROMPT_CTX="${_PROMPT_CTX:+${_PROMPT_CTX}\n}After responding, store only durable decisions, validated learnings, stable preferences, conventions, or constraints via add_memory. Skip routine progress and transient details. Never store secrets or credentials. Keep it to 1 sentence per memory."
 fi
 
 if [ -n "$_PROMPT_CTX" ]; then

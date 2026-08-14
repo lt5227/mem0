@@ -23,8 +23,10 @@ import urllib.request
 from datetime import date, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _backend import adapt_add_payload, auth_headers, endpoint, is_configured
 from _identity import resolve_api_key, resolve_user_id
 from _project import resolve_branch, resolve_project_id
+from _sensitive import protect_payload
 
 log = logging.getLogger("mem0-session-summary")
 log.setLevel(logging.DEBUG)
@@ -42,7 +44,6 @@ if os.environ.get("MEM0_DEBUG"):
     except OSError:
         pass
 
-API_URL = "https://api.mem0.ai"
 MAX_TAIL_LINES = 3000
 MAX_SUMMARY_CHARS = 50000
 SUMMARY_EXPIRY_DAYS = 90
@@ -189,14 +190,16 @@ def store_summary(
         "expiration_date": expires,
     }
 
+    try:
+        body = adapt_add_payload(protect_payload(body))
+    except ValueError as exc:
+        log.warning("Session summary skipped: %s", exc)
+        return False
     data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
-        f"{API_URL}/v3/memories/add/",
+        endpoint("add"),
         data=data,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Token {api_key}",
-        },
+        headers=auth_headers(api_key),
         method="POST",
     )
     try:
@@ -213,8 +216,8 @@ def store_summary(
 
 def main():
     api_key = resolve_api_key()
-    if not api_key:
-        log.debug("MEM0_API_KEY not set, skipping")
+    if not is_configured(api_key):
+        log.debug("Mem0 backend is not configured, skipping")
         return
 
     try:

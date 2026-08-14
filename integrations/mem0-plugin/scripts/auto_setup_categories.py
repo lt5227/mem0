@@ -35,11 +35,9 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-# Importing setup_coding_categories also injects the plugin venv's site-packages
-# onto sys.path (its module-level bootstrap), so ``from mem0 import MemoryClient``
-# works even when this script is run with the system python3.
+from _backend import is_self_hosted  # noqa: E402
 from _identity import resolve_api_key  # noqa: E402
-from setup_coding_categories import CODING_CATEGORIES, _categories_match  # noqa: E402
+from setup_coding_categories import CODING_CATEGORIES, _add_plugin_venv_to_path, _categories_match  # noqa: E402
 
 log = logging.getLogger("mem0-auto-categories")
 log.setLevel(logging.DEBUG)
@@ -126,6 +124,7 @@ def is_applied(state: dict, key_fp: str, cat_fp: str) -> bool:
 # --------------------------------------------------------------------------- #
 def make_client():
     """Construct a MemoryClient. Imported lazily so this module loads without the SDK."""
+    _add_plugin_venv_to_path()
     from mem0 import MemoryClient
 
     return MemoryClient()
@@ -184,6 +183,9 @@ def _release_lock() -> None:
 # Entry point                                                                  #
 # --------------------------------------------------------------------------- #
 def main() -> None:
+    if is_self_hosted():
+        log.debug("Coding categories are unavailable in self-hosted mode, skipping")
+        return
     api_key = resolve_api_key()
     if not api_key:
         log.debug("MEM0_API_KEY not set, skipping coding-categories setup")

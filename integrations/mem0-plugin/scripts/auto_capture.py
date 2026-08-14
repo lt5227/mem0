@@ -20,8 +20,10 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _backend import adapt_add_payload, auth_headers, endpoint, is_configured
 from _identity import resolve_api_key, resolve_user_id
 from _project import resolve_branch, resolve_project_id
+from _sensitive import protect_payload
 
 log = logging.getLogger("mem0-auto-capture")
 log.setLevel(logging.DEBUG)
@@ -39,7 +41,6 @@ if os.environ.get("MEM0_DEBUG"):
     except OSError:
         pass
 
-API_URL = "https://api.mem0.ai"
 TAIL_LINES = 200
 MAX_CONTENT_CHARS = 8000
 MIN_CONTENT_CHARS = 100
@@ -127,14 +128,16 @@ def store_exchange(api_key: str, messages: list[dict], user_id: str,
         "infer": True,
     }
 
+    try:
+        body = adapt_add_payload(protect_payload(body))
+    except ValueError as exc:
+        log.warning("Auto-capture skipped: %s", exc)
+        return False
     data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
-        f"{API_URL}/v3/memories/add/",
+        endpoint("add"),
         data=data,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Token {api_key}",
-        },
+        headers=auth_headers(api_key),
         method="POST",
     )
     try:
@@ -153,8 +156,8 @@ def store_exchange(api_key: str, messages: list[dict], user_id: str,
 
 def main():
     api_key = resolve_api_key()
-    if not api_key:
-        log.debug("MEM0_API_KEY not set, skipping")
+    if not is_configured(api_key):
+        log.debug("Mem0 backend is not configured, skipping")
         return
 
     if len(sys.argv) < 2:

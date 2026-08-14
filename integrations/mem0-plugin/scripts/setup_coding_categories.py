@@ -24,16 +24,26 @@ import sys
 
 _script_dir = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _script_dir)
+from _backend import is_self_hosted  # noqa: E402
 from _identity import resolve_api_key  # noqa: E402
 
 _plugin_root = os.environ.get("CLAUDE_PLUGIN_ROOT", os.path.join(_script_dir, ".."))
 _data_dir = os.environ.get("CLAUDE_PLUGIN_DATA", os.path.join(os.path.expanduser("~"), ".mem0", "plugin-data"))
-_venv_site = os.path.join(_data_dir, "venv", "lib")
-if os.path.isdir(_venv_site):
-    for d in sorted(os.listdir(_venv_site)):
-        sp = os.path.join(_venv_site, d, "site-packages")
-        if os.path.isdir(sp) and sp not in sys.path:
-            sys.path.insert(1, sp)
+
+
+def _add_plugin_venv_to_path() -> None:
+    """Expose the plugin SDK only when the executable path needs it.
+
+    Keeping this out of module import prevents consumers of CODING_CATEGORIES
+    from receiving site-packages built for a different Python interpreter.
+    """
+    venv_site = os.path.join(_data_dir, "venv", "lib")
+    if not os.path.isdir(venv_site):
+        return
+    for directory in sorted(os.listdir(venv_site)):
+        site_packages = os.path.join(venv_site, directory, "site-packages")
+        if os.path.isdir(site_packages) and site_packages not in sys.path:
+            sys.path.insert(1, site_packages)
 
 CODING_CATEGORIES = [
     {
@@ -167,6 +177,9 @@ def _categories_match(current: list | None, proposed: list) -> bool:
 
 
 def main() -> int:
+    if is_self_hosted():
+        print("Coding categories are a Mem0 Platform feature; skipped for self-hosted mode.")
+        return 0
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument(
         "--apply",
@@ -181,6 +194,7 @@ def main() -> int:
         return 1
     os.environ["MEM0_API_KEY"] = api_key
 
+    _add_plugin_venv_to_path()
     try:
         from mem0 import MemoryClient
     except ImportError:

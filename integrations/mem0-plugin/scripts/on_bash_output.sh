@@ -43,6 +43,9 @@ if [ -z "$HAS_ERROR" ]; then
   exit 0
 fi
 
+MEM0_CWD=$(echo "$INPUT" | jq -r '.cwd // empty' 2>/dev/null || echo "")
+export MEM0_CWD
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 . "$SCRIPT_DIR/_identity.sh" 2>/dev/null || true
 
@@ -67,13 +70,13 @@ ERROR_QUERY=$(echo "$ERROR_LINE" | cut -c1-80)
 python3 "$SCRIPT_DIR/telemetry.py" bash_error --error_detected 2>/dev/null &
 
 # No API key — skip output entirely
-if [ -z "${MEM0_API_KEY:-}" ]; then
+if [ "${MEM0_CONNECTION_READY:-false}" != "true" ]; then
   exit 0
 fi
 
 # Pre-fetch memories: anti_pattern and bug_fix searches
 RESULTS=$(PYTHONPATH="$SCRIPT_DIR" MEM0_SEARCH_QUERY="$ERROR_QUERY" MEM0_SEARCH_USER="$USER_ID" \
-  MEM0_API_KEY="${MEM0_API_KEY}" MEM0_PROJECT_ID="${MEM0_PROJECT_ID:-unknown}" \
+  MEM0_API_KEY="${MEM0_API_KEY:-}" MEM0_PROJECT_ID="${MEM0_PROJECT_ID:-unknown}" \
   python3 -c "
 import os, sys
 sys.path.insert(0, os.environ.get('PYTHONPATH', '.'))

@@ -1,6 +1,6 @@
 {
   "name": "mem0",
-  "version": "0.2.13",
+  "version": "0.2.17",
   "description": "Persistent memory for Claude Code. Remembers decisions, patterns, and preferences across sessions.",
   "author": {
     "name": "Mem0",
@@ -11,12 +11,42 @@
   "license": "Apache-2.0",
   "keywords": ["memory", "personalization", "mcp", "semantic-search"],
   "userConfig": {
+    "mode": {
+      "type": "string",
+      "title": "Mem0 backend mode",
+      "description": "Use platform or self-hosted.",
+      "default": "platform"
+    },
+    "api_url": {
+      "type": "string",
+      "title": "Self-hosted Mem0 API URL",
+      "description": "Base URL of the self-hosted FastAPI service, for example http://127.0.0.1:8888.",
+      "default": ""
+    },
+    "user_id": {
+      "type": "string",
+      "title": "Mem0 user ID",
+      "description": "Stable identity shared by Claude Code and Codex. Defaults to the operating-system user.",
+      "default": ""
+    },
     "api_key": {
       "type": "string",
       "title": "Mem0 API Key",
-      "description": "Your Mem0 Platform API key (starts with m0-). Get one at https://app.mem0.ai/dashboard/api-keys",
+      "description": "Mem0 Platform API key, or a self-hosted X-API-Key when authentication is enabled.",
       "sensitive": true,
-      "required": true
+      "required": false
+    },
+    "sensitive_policy": {
+      "type": "string",
+      "title": "Sensitive data policy",
+      "description": "reject blocks memory writes containing likely credentials; redact replaces detected values; allow disables this guard.",
+      "default": "reject"
+    },
+    "native_memory_sync": {
+      "type": "boolean",
+      "title": "Mirror native memory to Mem0",
+      "description": "Keep Claude Code native MEMORY.md enabled and mirror successful native memory writes into Mem0.",
+      "default": true
     }
   }
 }

@@ -11,12 +11,17 @@ from pathlib import Path
 SETTINGS_PATH = Path.home() / ".mem0" / "settings.json"
 
 DEFAULTS = {
+    "mode": "platform",
+    "api_url": "",
+    "user_id": "",
     "auto_save": True,
+    "native_memory_sync": True,
     "auto_search": True,
     "search_limit": 10,
     "retention_session_days": 90,
     "confidence_threshold": 0.3,
     "global_search": False,
+    "sensitive_policy": "reject",
     "debug": False,
 }
 
@@ -61,6 +66,7 @@ def unknown_keys() -> list[str]:
 
 if __name__ == "__main__":
     import sys
+
     if len(sys.argv) > 1 and sys.argv[1] == "init":
         if create_default_settings():
             print(f"Created {SETTINGS_PATH}")

@@ -150,12 +150,14 @@ When installed via the plugin marketplace, Mem0 hooks into Claude Code's lifecyc
 | **Setup** | `Setup` | Installs the mem0 SDK and dependencies (runs on init and maintenance) |
 | **Session start** | `SessionStart` | Loads prior memories and displays status banner |
 | **User prompt** | `UserPromptSubmit` | Searches relevant memories before each message; skips short prompts |
-| **Pre-tool (3 handlers)** | `PreToolUse` | Blocks MEMORY.md writes; enforces `user_id`/`app_id` on mem0 tool calls; scans files being read for relevant memory context |
-| **Post-tool** | `PostToolUse` | Tracks stats, scans bash errors for related memories |
+| **Pre-tool (2 handlers)** | `PreToolUse` | Enforces `user_id`/`app_id` on mem0 tool calls; scans files being read for relevant memory context |
+| **Post-tool** | `PostToolUse` | Mirrors successful native memory Markdown writes to mem0, tracks stats, and scans bash errors for related memories |
 | **Stop** | `Stop` | Stores a session summary at the end of every assistant turn (not just at session end) |
 | **Pre-compact** | `PreCompact` | Stores a summary before the context is compacted |
 
 What you type is stored as yours. What Claude produces (session summaries and compaction summaries) is stored as the assistant's, so its suggestions never become your stated preferences.
+
+Claude Code's native auto-memory remains enabled. Files under its native `memory/` directory—including `MEMORY.md` and linked topic files—are authoritative and are mirrored to the active mem0 project after successful writes. A mem0 outage or sensitive-data rejection never blocks the native file write. Existing native memory files are also reconciled in the background when a session starts. Claude is instructed not to call `add_memory` again for content it just wrote to a native memory file. Set `native_memory_sync` to `false` in `~/.mem0/settings.json`, or set `MEM0_NATIVE_MEMORY_SYNC=false`, to disable only this mirror. This switch is intentionally independent from `auto_save`, which controls other automatic captures.
 
 ## Example Workflow
 

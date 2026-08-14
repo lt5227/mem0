@@ -162,14 +162,14 @@ detects native auto-memory and the user chooses to import:
    - `metadata={"type": "task_learning", "source": "memory-md-import", "confidence": 0.8}`
    - `infer=False`
 5. Report: `Imported <N> memories from MEMORY.md into project <project_id>`
-6. Suggest disabling native auto-memory:
-   ```
-   To avoid duplicate memory systems, add to ~/.claude/settings.json:
-     "autoMemoryEnabled": false
-   ```
+6. Explain that current Claude Code plugin installs keep native auto-memory
+   enabled and mirror subsequent `MEMORY.md` and topic-file updates into mem0.
+   Manual import is only needed for cold-start migration or MCP-only installs
+   that do not include lifecycle hooks.
 
 This handles the cold-start gap when a user has been using Claude Code's native
-memory and switches to mem0.
+memory and switches to mem0. Plugin installs also reconcile existing native
+memory files in the background at session start.
 
 ## Error Handling
 

@@ -31,7 +31,7 @@ def _extract_key_from_shell_profiles() -> str:
     ``export MEM0_API_KEY=...`` pattern without sourcing the full profile.
     """
     profiles = [".zshrc", ".bashrc", ".zprofile", ".bash_profile", ".profile"]
-    pattern = re.compile(r'^\s*(?:export\s+)?MEM0_API_KEY=(.+)$')
+    pattern = re.compile(r"^\s*(?:export\s+)?MEM0_API_KEY=(.+)$")
 
     for name in profiles:
         path = Path.home() / name
@@ -43,7 +43,7 @@ def _extract_key_from_shell_profiles() -> str:
                 if not m:
                     continue
                 value = m.group(1).strip()
-                value = re.sub(r'#.*$', '', value).strip()
+                value = re.sub(r"#.*$", "", value).strip()
                 value = value.strip("\"'")
                 if value and not value.startswith("$"):
                     return value
@@ -72,6 +72,12 @@ def resolve_user_id() -> str:
     explicit = os.environ.get("MEM0_USER_ID", "").strip()
     if explicit:
         return explicit
+    plugin_option = os.environ.get("CLAUDE_PLUGIN_OPTION_USER_ID", "").strip()
+    if plugin_option:
+        return plugin_option
+    configured = str(resolve_config().get("user_id", "")).strip()
+    if configured:
+        return configured
     return os.environ.get("USER") or "default"
 
 
@@ -79,14 +85,20 @@ def resolve_config() -> dict:
     """Resolve settings from ~/.mem0/settings.json (primary) with env var overrides."""
     try:
         from load_settings import load_settings
+
         return load_settings()
     except ImportError:
         return {
+            "mode": "platform",
+            "api_url": "",
+            "user_id": "",
             "auto_save": True,
+            "native_memory_sync": True,
             "auto_search": True,
             "search_limit": 10,
             "retention_session_days": 90,
             "confidence_threshold": 0.3,
+            "sensitive_policy": "reject",
             "debug": False,
         }
 
@@ -94,6 +106,7 @@ def resolve_config() -> dict:
 try:
     from _project import resolve_branch, resolve_project_id, save_project_mapping
 except ImportError:
+
     def resolve_project_id(cwd: str | None = None) -> str:
         return os.path.basename(cwd or os.getcwd())
 

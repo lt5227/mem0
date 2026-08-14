@@ -5,10 +5,12 @@ if [ -n "${MEM0_DEBUG:-}" ]; then
   mkdir -p "$HOME/.mem0" && exec 2>>"$HOME/.mem0/hooks.log"
 fi
 
+INPUT=$(cat)
+MEM0_CWD=$(echo "$INPUT" | jq -r '.cwd // empty' 2>/dev/null || echo "")
+export MEM0_CWD
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 . "$SCRIPT_DIR/_identity.sh" 2>/dev/null || true
-
-INPUT=$(cat)
 SOURCE=$(echo "$INPUT" | jq -r '.source // "startup"' 2>/dev/null || echo "startup")
 
 if [ "$SOURCE" = "startup" ]; then
@@ -32,12 +34,15 @@ if [ -n "${CLAUDE_ENV_FILE:-}" ]; then
   echo "export MEM0_RESOLVED_USER_ID=\"${MEM0_RESOLVED_USER_ID:-${USER:-default}}\"" >> "$CLAUDE_ENV_FILE"
   echo "export MEM0_PROJECT_ID=\"${MEM0_PROJECT_ID:-unknown}\"" >> "$CLAUDE_ENV_FILE"
   echo "export MEM0_BRANCH=\"${MEM0_BRANCH:-unknown}\"" >> "$CLAUDE_ENV_FILE"
+  echo "export MEM0_MODE=\"${MEM0_MODE:-platform}\"" >> "$CLAUDE_ENV_FILE"
+  echo "export MEM0_API_URL=\"${MEM0_API_URL:-}\"" >> "$CLAUDE_ENV_FILE"
+  echo "export MEM0_SENSITIVE_POLICY=\"${MEM0_SENSITIVE_POLICY:-reject}\"" >> "$CLAUDE_ENV_FILE"
   if [ -n "${MEM0_API_KEY:-}" ]; then
     echo "export MEM0_API_KEY=\"$MEM0_API_KEY\"" >> "$CLAUDE_ENV_FILE"
   fi
 fi
 
-if [ -z "${MEM0_API_KEY:-}" ]; then
+if [ "${MEM0_CONNECTION_READY:-false}" != "true" ]; then
   _UID="${MEM0_RESOLVED_USER_ID:-${USER:-default}}"
   _PID="${MEM0_PROJECT_ID:-unknown}"
   _BR="${MEM0_BRANCH:-unknown}"
@@ -52,7 +57,7 @@ IMPORTANT: In your FIRST response, display this exact status line as your openin
 Mem0 — Setup Required | user=${_UID} | project=${_PID} | branch=${_BR} | auth=none
 \`\`\`
 
-MEM0_API_KEY is not set. To configure:
+The Mem0 Platform backend requires MEM0_API_KEY. To configure:
 - **Reinstall the plugin**: Uninstall and reinstall — Claude Code will prompt for your API key during setup (stored securely in keychain)
 - **Desktop app**: Click the environment dropdown next to the prompt box → hover over **Local** → click the **gear icon** → add \`MEM0_API_KEY=m0-...\`
 - **CLI**: Add \`export MEM0_API_KEY=m0-...\` to your shell profile (~/.zshrc or ~/.bashrc)
@@ -71,38 +76,7 @@ fi
 
 MEM0_COUNT="?"
 if command -v python3 >/dev/null 2>&1; then
-  MEM0_COUNT=$(python3 -c "
-import json, os, urllib.request, urllib.error
-api_key = os.environ.get('MEM0_API_KEY', '')
-user_id = os.environ.get('MEM0_RESOLVED_USER_ID', 'default')
-app_id = os.environ.get('MEM0_PROJECT_ID', '')
-global_search = os.environ.get('MEM0_GLOBAL_SEARCH', 'false') == 'true'
-
-def get_count(filters):
-    body = json.dumps({'filters': filters}).encode()
-    req = urllib.request.Request(
-        'https://api.mem0.ai/v3/memories/?page=1&page_size=1',
-        headers={'Authorization': f'Token {api_key}', 'Content-Type': 'application/json'},
-        data=body, method='POST',
-    )
-    with urllib.request.urlopen(req, timeout=5) as r:
-        data = json.loads(r.read())
-        if isinstance(data, dict) and 'count' in data:
-            return data['count']
-        if isinstance(data, list):
-            return len(data)
-    return 0
-
-try:
-    if global_search:
-        filters = {'OR': [{'user_id': '*'}]}
-    else:
-        filters = {'AND': [{'user_id': user_id}, {'app_id': app_id}]}
-    total = get_count(filters)
-    print(total)
-except Exception:
-    print('?')
-" 2>/dev/null || echo "?")
+  MEM0_COUNT=$(PYTHONPATH="$SCRIPT_DIR" python3 "$SCRIPT_DIR/backend_count.py" 2>/dev/null || echo "?")
 fi
 
 _UID="${MEM0_RESOLVED_USER_ID:-${USER:-default}}"
@@ -110,6 +84,15 @@ _ANN="${_MEM0_IDENTITY_ANNOTATION:-}"
 _PID="${MEM0_PROJECT_ID:-unknown}"
 _BR="${MEM0_BRANCH:-unknown}"
 _GS="${MEM0_GLOBAL_SEARCH:-false}"
+_MODE="${MEM0_MODE:-platform}"
+_ENDPOINT="${MEM0_API_URL:-default}"
+if [ "$_ENDPOINT" = "default" ]; then
+  if [ "$_MODE" = "self-hosted" ]; then
+    _ENDPOINT="http://127.0.0.1:8888"
+  else
+    _ENDPOINT="https://api.mem0.ai"
+  fi
+fi
 
 if [ "$_GS" = "true" ]; then
   _SCOPE_LABEL="scope=global"
@@ -124,17 +107,19 @@ fi
 cat <<BANNER
 ## Mem0 Active
 
-\`user=${_UID}${_ANN} | ${_SCOPE_LABEL} | branch=${_BR} | memories=${MEM0_COUNT}\`
+\`backend=${_MODE} | endpoint=${_ENDPOINT} | user=${_UID}${_ANN} | ${_SCOPE_LABEL} | branch=${_BR} | memories=${MEM0_COUNT}\`
 
 IMPORTANT: In your FIRST response, display this exact status line as your opening line:
 
 \`\`\`
-Mem0 Active | user=${_UID}${_ANN} | ${_SCOPE_LABEL} | branch=${_BR} | memories=${MEM0_COUNT}
+Mem0 Active | backend=${_MODE} | user=${_UID}${_ANN} | ${_SCOPE_LABEL} | branch=${_BR} | memories=${MEM0_COUNT}
 \`\`\`
 
 ${_SCOPE_INSTR}
 
-After completing any task, decision, or meaningful exchange, proactively store learnings via \`add_memory\`. Do NOT wait until the session ends — store memories incrementally as work progresses. Focus on: decisions made, bugs fixed, patterns discovered, user preferences, or task outcomes. Aim for 1–3 memories per substantial interaction.
+After completing a substantial task or making a durable decision, proactively store only reusable learnings via \`add_memory\`: confirmed decisions, stable user preferences, conventions, validated bug fixes, and durable constraints. Skip routine progress, guesses, and transient details. Never store API keys, passwords, tokens, private keys, or other sensitive data.
+
+Claude Code native memory is mirrored to mem0 automatically after a successful native Markdown write. When you write the same learning to native \`MEMORY.md\` or a linked topic file, do not also call \`add_memory\` for that content.
 
 BANNER
 
@@ -167,9 +152,11 @@ if [ "$SOURCE" = "startup" ]; then
   fi
 
   _PROJ_KEY=$(printf '%s' "$MEM0_CWD_RESOLVED" | tr '/' '-')
-  _MEMORY_MD="$HOME/.claude/projects/${_PROJ_KEY}/memory/MEMORY.md"
-  if [ -f "$_MEMORY_MD" ] && [ -s "$_MEMORY_MD" ]; then
-    echo "Native MEMORY.md detected at ${_MEMORY_MD}. Add autoMemoryEnabled:false to settings.json or run /mem0:import."
+  _NATIVE_MEMORY_DIR="$HOME/.claude/projects/${_PROJ_KEY}/memory"
+  if [ -d "$_NATIVE_MEMORY_DIR" ]; then
+    echo "Claude native memory detected. Native Markdown remains enabled and is mirrored to mem0."
+    MEM0_CWD="$MEM0_CWD_RESOLVED" \
+      python3 "$SCRIPT_DIR/native_memory_sync.py" --scan "$_NATIVE_MEMORY_DIR" --cwd "$MEM0_CWD_RESOLVED" 2>/dev/null &
   fi
 
   MEM0_CWD="$MEM0_CWD_RESOLVED" \

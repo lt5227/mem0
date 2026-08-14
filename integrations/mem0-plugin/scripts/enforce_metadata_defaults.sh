@@ -17,10 +17,12 @@
 
 set -uo pipefail
 
+INPUT=$(cat)
+MEM0_CWD=$(echo "$INPUT" | jq -r '.cwd // empty' 2>/dev/null || echo "")
+export MEM0_CWD
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/_identity.sh" 2>/dev/null || true
-
-INPUT=$(cat)
 
 TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // ""' 2>/dev/null)
 
@@ -60,6 +62,7 @@ handler = os.environ.get("_MEM0_HANDLER", "")
 resolved_uid = os.environ.get("_MEM0_USER_ID", "")
 resolved_aid = os.environ.get("_MEM0_APP_ID", "")
 global_search = os.environ.get("_MEM0_GLOBAL_SEARCH", "false") == "true"
+self_hosted = os.environ.get("MEM0_MODE", "platform") == "self-hosted"
 changed = False
 
 
@@ -180,7 +183,7 @@ if handler == "add_memory":
 
 elif handler in ("search_memories", "get_memories"):
     if global_search:
-        inp["filters"] = {"OR": [{"user_id": "*"}]}
+        inp["filters"] = {"user_id": resolved_uid} if self_hosted else {"OR": [{"user_id": "*"}]}
         changed = True
     else:
         changed = inject_filter_identity(inp, resolved_uid, resolved_aid)

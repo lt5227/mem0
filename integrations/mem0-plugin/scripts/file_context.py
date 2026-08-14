@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _backend import is_configured
 from _formatting import TYPE_ICONS, format_age
 from _identity import resolve_api_key, resolve_user_id
 from _project import resolve_project_id
@@ -109,7 +110,7 @@ def main():
     cwd = sys.argv[2] if len(sys.argv) > 2 else os.getcwd()
 
     api_key = resolve_api_key()
-    if not api_key:
+    if not is_configured(api_key):
         sys.exit(0)
 
     resolved = gate_file(file_path, cwd)

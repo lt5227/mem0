@@ -28,6 +28,9 @@ if [ -n "$AGENT_ID" ]; then
   exit 0
 fi
 
+MEM0_CWD=$(echo "$INPUT" | jq -r '.cwd // empty' 2>/dev/null || echo "")
+export MEM0_CWD
+
 # Resolve identity if needed
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 . "$SCRIPT_DIR/_identity.sh" 2>/dev/null || true
@@ -37,7 +40,7 @@ if [ "${MEM0_AUTO_SAVE:-true}" = "false" ]; then
   exit 0
 fi
 
-if [ -z "${MEM0_API_KEY:-}" ]; then
+if [ "${MEM0_CONNECTION_READY:-false}" != "true" ]; then
   exit 0
 fi
 

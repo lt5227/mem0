@@ -21,9 +21,18 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _backend import (
+    adapt_add_payload,
+    adapt_search_payload,
+    auth_headers,
+    endpoint,
+    is_configured,
+    normalize_response,
+)
 from _chunking import filter_and_truncate, split_by_headers
 from _identity import resolve_api_key, resolve_user_id
 from _project import resolve_branch, resolve_project_id, save_project_mapping
+from _sensitive import protect_payload
 
 log = logging.getLogger("mem0-auto-import")
 log.setLevel(logging.DEBUG)
@@ -41,7 +50,6 @@ if os.environ.get("MEM0_DEBUG"):
     except OSError:
         pass
 
-API_URL = "https://api.mem0.ai"
 MAX_FILE_SIZE = 100_000  # skip files over 100 KB
 TARGET_FILES = ["CLAUDE.md", "AGENTS.md", ".cursorrules", ".windsurfrules", "mem0.md"]
 HASH_STORE = os.path.expanduser("~/.mem0/file_hashes.json")
@@ -122,7 +130,7 @@ def save_hashes(hashes: dict[str, str]) -> None:
 
 
 def already_imported(api_key: str, user_id: str, project_id: str, filename: str) -> bool:
-    body = json.dumps({
+    payload = adapt_search_payload({
         "query": filename,
         "filters": {
             "AND": [
@@ -133,16 +141,17 @@ def already_imported(api_key: str, user_id: str, project_id: str, filename: str)
         },
         "top_k": 10,
         "threshold": 0.0,
-    }).encode()
+    })
+    body = json.dumps(payload).encode()
     req = urllib.request.Request(
-        f"{API_URL}/v3/memories/search/",
+        endpoint("search"),
         data=body,
-        headers={"Content-Type": "application/json", "Authorization": f"Token {api_key}"},
+        headers=auth_headers(api_key),
         method="POST",
     )
     try:
         with urllib.request.urlopen(req, timeout=5) as r:
-            data = json.loads(r.read())
+            data = normalize_response(json.loads(r.read()))
             results = data if isinstance(data, list) else data.get("results", [])
             for result in results:
                 meta = result.get("metadata", {}) if isinstance(result, dict) else {}
@@ -156,7 +165,7 @@ def already_imported(api_key: str, user_id: str, project_id: str, filename: str)
 
 def _delete_stale_chunks(api_key: str, user_id: str, project_id: str, filename: str) -> int:
     """Find and delete existing chunks for a file before re-import. Returns count deleted."""
-    body = json.dumps({
+    payload = adapt_search_payload({
         "query": filename,
         "filters": {
             "AND": [
@@ -167,17 +176,18 @@ def _delete_stale_chunks(api_key: str, user_id: str, project_id: str, filename: 
         },
         "top_k": 20,
         "threshold": 0.0,
-    }).encode()
+    })
+    body = json.dumps(payload).encode()
     req = urllib.request.Request(
-        f"{API_URL}/v3/memories/search/",
+        endpoint("search"),
         data=body,
-        headers={"Content-Type": "application/json", "Authorization": f"Token {api_key}"},
+        headers=auth_headers(api_key),
         method="POST",
     )
     ids_to_delete = []
     try:
         with urllib.request.urlopen(req, timeout=10) as r:
-            data = json.loads(r.read())
+            data = normalize_response(json.loads(r.read()))
             results = data if isinstance(data, list) else data.get("results", [])
             for result in results:
                 if not isinstance(result, dict):
@@ -196,8 +206,8 @@ def _delete_stale_chunks(api_key: str, user_id: str, project_id: str, filename: 
     for mid in ids_to_delete:
         try:
             del_req = urllib.request.Request(
-                f"{API_URL}/v1/memories/{mid}/",
-                headers={"Authorization": f"Token {api_key}"},
+                endpoint("delete", mid),
+                headers=auth_headers(api_key, json_content=False),
                 method="DELETE",
             )
             with urllib.request.urlopen(del_req, timeout=10):
@@ -232,14 +242,16 @@ def post_memory(api_key: str, content: str, user_id: str, filename: str, project
         "infer": False,
     }
 
+    try:
+        body = adapt_add_payload(protect_payload(body))
+    except ValueError as exc:
+        log.warning("Import skipped for %s: %s", filename, exc)
+        return False
     data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
-        f"{API_URL}/v3/memories/add/",
+        endpoint("add"),
         data=data,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Token {api_key}",
-        },
+        headers=auth_headers(api_key),
         method="POST",
     )
 
@@ -257,8 +269,8 @@ def post_memory(api_key: str, content: str, user_id: str, filename: str, project
 
 def main() -> None:
     api_key = resolve_api_key()
-    if not api_key:
-        log.debug("MEM0_API_KEY not set, skipping auto-import")
+    if not is_configured(api_key):
+        log.debug("Mem0 backend is not configured, skipping auto-import")
         return
 
     cwd = os.environ.get("MEM0_CWD", "").strip() or os.getcwd()

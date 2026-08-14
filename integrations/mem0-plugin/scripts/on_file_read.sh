@@ -22,15 +22,17 @@ if [ -z "$FILE_PATH" ]; then
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+CWD=$(echo "$INPUT" | jq -r '.cwd // "."' 2>/dev/null || echo ".")
+MEM0_CWD="$CWD"
+export MEM0_CWD
 
 # Resolve API key (covers Desktop app users who set it in shell profile)
-if [ -z "${MEM0_API_KEY:-}" ]; then
+if [ "${MEM0_CONNECTION_READY:-false}" != "true" ]; then
   . "$SCRIPT_DIR/_identity.sh" 2>/dev/null || true
 fi
-if [ -z "${MEM0_API_KEY:-}" ]; then
+if [ "${MEM0_CONNECTION_READY:-false}" != "true" ]; then
   exit 0
 fi
-CWD=$(echo "$INPUT" | jq -r '.cwd // "."' 2>/dev/null || echo ".")
 
 # Call the Python worker — it handles gating (file size, existence)
 TIMELINE=$(python3 "$SCRIPT_DIR/file_context.py" "$FILE_PATH" "$CWD" 2>/dev/null || echo "")

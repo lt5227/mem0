@@ -18,22 +18,27 @@ _KEY="${MEM0_API_KEY:-${CLAUDE_PLUGIN_OPTION_MEM0_API_KEY:-}}"
 [ -n "$_KEY" ] && echo "${_KEY:0:6}..." || echo "NOT_SET"
 ```
 
-- If `NOT_SET`: FAIL — "No API key configured"
+- If `NOT_SET` and backend mode is `self-hosted`: PASS — "not required for an unauthenticated self-hosted backend"
+- If `NOT_SET` and backend mode is `platform`: FAIL — "No API key configured"
 - If set: PASS — the command already prints only the first 6 chars
 
 ### Check 2: Identity resolution
 
-Resolve identity using the plugin's own resolver scripts to match what hooks use:
+Prefer the identity already exported by SessionStart. Only source the resolver
+when a real plugin root variable is available:
 
 ```bash
-SCRIPT_DIR="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${CURSOR_PLUGIN_ROOT:-}}}/scripts"
-source "$SCRIPT_DIR/_identity.sh" 2>/dev/null
+PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${CURSOR_PLUGIN_ROOT:-}}}"
+if [ -n "$PLUGIN_ROOT" ] && [ -f "$PLUGIN_ROOT/scripts/_identity.sh" ]; then
+  source "$PLUGIN_ROOT/scripts/_identity.sh" 2>/dev/null
+fi
 echo "user_id=${MEM0_RESOLVED_USER_ID:-}"
 echo "project_id=${MEM0_PROJECT_ID:-}"
 echo "branch=${MEM0_BRANCH:-}"
 ```
 
-If `CLAUDE_PLUGIN_ROOT` is not available, fall back to:
+If no plugin root is available, do not construct `/scripts` or report that the
+resolver was sourceable. Fall back to:
 - `user_id`: from `MEM0_USER_ID` or `$USER`
 - `project_id`: from `MEM0_PROJECT_ID` or check `~/.mem0/project_map.json` for `$PWD`
 - `branch`: from `git branch --show-current`
@@ -42,13 +47,21 @@ PASS if all three are non-empty. WARN if any falls back to defaults.
 
 ### Check 3: MCP server connectivity
 
+First confirm that a Mem0 MCP tool is registered in the current session. The
+exact tool name may be `mcp__mem0__search_memories` or
+`mcp__plugin_mem0_mem0__search_memories`.
+
 Call `search_memories` with:
 - `query="health check"`
 - `filters={"AND": [{"user_id": "<active_user_id>"}, {"app_id": "<active_project_id>"}]}`
 - `top_k=1`
 
 - If returns successfully (even empty): PASS
-- If errors: FAIL — show the error message
+- If the tool is absent or returns an error: FAIL — show the error message
+
+Do not replace this check with a direct REST request. A REST request proves the
+backend is reachable, but it does not prove that the editor registered or can
+invoke the plugin MCP server.
 
 ### Check 4: Memory write capability
 
@@ -59,11 +72,32 @@ Call `add_memory` with:
 - `metadata={"type": "health_check", "probe": true}`
 - `infer=False`
 
-The response returns `event_id` (v3 writes are async). Call `get_event_status(event_id=<event_id>)` to check processing.
+For Platform, the response returns `event_id` (v3 writes are async). Call
+`get_event_status(event_id=<event_id>)` to check processing.
+
+For self-hosted mode, writes are synchronous. Extract the memory ID directly
+from the response, read it back with `get_memory`, delete it, and verify it is
+gone. Do not call `get_event_status` for a `local:*` compatibility event ID.
 
 - If status is `SUCCEEDED`: PASS — extract the memory ID from the event result, then call `delete_memory` with that ID to clean up.
 - If status is `PENDING` after 5 seconds: PASS (write accepted, processing delayed)
+- If self-hosted write/read/delete verification succeeds: PASS
+- If the MCP tools are unavailable: FAIL — do not perform the write through raw REST and label it as an MCP success
 - If errors: FAIL — show the error.
+
+### Check 4b: Backend REST fallback
+
+Only when the Mem0 MCP tools are unavailable and the backend is self-hosted,
+you may run a direct REST search and a disposable write/read/delete probe to
+separate backend health from plugin health. Display these as distinct rows:
+
+```text
+PASS  Backend REST     search + write/read/delete OK
+FAIL  MCP Connection   mem0 MCP tools not registered
+```
+
+Never label the REST result as `MCP Connection` or use it to turn the overall
+plugin health result into PASS.
 
 ### Check 5: Session stats tracker
 
@@ -94,7 +128,9 @@ PASS  Session Tracker  stats file active
 All checks passed.
 ```
 
-If any check fails, add a `## Troubleshooting` section with specific fix steps for each failure.
+Only print `All checks passed.` when the actual MCP search and write checks both
+passed. If any check fails, add a `## Troubleshooting` section with specific
+fix steps for each failure.
 
 ## Extended mode: Memory Quality Analysis
 

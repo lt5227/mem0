@@ -59,7 +59,7 @@ SENSITIVE_CONFIG_KEYS = {
 SKIPPED_REQUEST_LOG_PATHS = {"/api/health", "/docs", "/redoc", "/openapi.json"}
 SKIPPED_REQUEST_LOG_PREFIXES = ("/requests",)
 
-BUNDLED_LLM_PROVIDERS = ("openai", "anthropic", "gemini")
+BUNDLED_LLM_PROVIDERS = ("openai", "anthropic", "deepseek", "gemini")
 BUNDLED_EMBEDDER_PROVIDERS = ("openai", "gemini")
 
 
@@ -112,10 +112,28 @@ POSTGRES_USER = os.environ.get("POSTGRES_USER", "postgres")
 POSTGRES_PASSWORD = os.environ.get("POSTGRES_PASSWORD", "postgres")
 POSTGRES_COLLECTION_NAME = os.environ.get("POSTGRES_COLLECTION_NAME", "memories")
 
-OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY")
+PROVIDER_API_KEY_ENV = {
+    "anthropic": "ANTHROPIC_API_KEY",
+    "deepseek": "DEEPSEEK_API_KEY",
+    "gemini": "GOOGLE_API_KEY",
+    "openai": "OPENAI_API_KEY",
+}
+
+
+def _provider_api_key(provider: str, explicit_env_name: str) -> Optional[str]:
+    """Resolve an explicit server key first, then the provider's standard key."""
+    return os.environ.get(explicit_env_name) or os.environ.get(PROVIDER_API_KEY_ENV.get(provider, ""))
+
+
 HISTORY_DB_PATH = os.environ.get("HISTORY_DB_PATH", "/app/history/history.db")
+DEFAULT_LLM_PROVIDER = os.environ.get("MEM0_DEFAULT_LLM_PROVIDER", "openai")
+DEFAULT_EMBEDDER_PROVIDER = os.environ.get("MEM0_DEFAULT_EMBEDDER_PROVIDER", "openai")
 DEFAULT_LLM_MODEL = os.environ.get("MEM0_DEFAULT_LLM_MODEL", "gpt-5-mini")
 DEFAULT_EMBEDDER_MODEL = os.environ.get("MEM0_DEFAULT_EMBEDDER_MODEL", "text-embedding-3-small")
+DEFAULT_EMBEDDER_DIMS = int(os.environ.get("MEM0_DEFAULT_EMBEDDER_DIMS", "1536"))
+DEFAULT_EMBEDDER_BASE_URL = os.environ.get("MEM0_DEFAULT_EMBEDDER_BASE_URL")
+DEFAULT_LLM_API_KEY = _provider_api_key(DEFAULT_LLM_PROVIDER, "MEM0_DEFAULT_LLM_API_KEY")
+DEFAULT_EMBEDDER_API_KEY = _provider_api_key(DEFAULT_EMBEDDER_PROVIDER, "MEM0_DEFAULT_EMBEDDER_API_KEY")
 
 DEFAULT_CONFIG = {
     "version": "v1.1",
@@ -128,13 +146,22 @@ DEFAULT_CONFIG = {
             "user": POSTGRES_USER,
             "password": POSTGRES_PASSWORD,
             "collection_name": POSTGRES_COLLECTION_NAME,
+            "embedding_model_dims": DEFAULT_EMBEDDER_DIMS,
         },
     },
     "llm": {
-        "provider": "openai",
-        "config": {"api_key": OPENAI_API_KEY, "temperature": 0.2, "model": DEFAULT_LLM_MODEL},
+        "provider": DEFAULT_LLM_PROVIDER,
+        "config": {"api_key": DEFAULT_LLM_API_KEY, "temperature": 0.2, "model": DEFAULT_LLM_MODEL},
     },
-    "embedder": {"provider": "openai", "config": {"api_key": OPENAI_API_KEY, "model": DEFAULT_EMBEDDER_MODEL}},
+    "embedder": {
+        "provider": DEFAULT_EMBEDDER_PROVIDER,
+        "config": {
+            "api_key": DEFAULT_EMBEDDER_API_KEY,
+            "model": DEFAULT_EMBEDDER_MODEL,
+            "embedding_dims": DEFAULT_EMBEDDER_DIMS,
+            "openai_base_url": DEFAULT_EMBEDDER_BASE_URL,
+        },
+    },
     "history_db_path": HISTORY_DB_PATH,
 }
 

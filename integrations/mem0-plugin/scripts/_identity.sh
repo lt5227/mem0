@@ -50,38 +50,75 @@ _mem0_resolve_identity() {
     printf '%s' "$MEM0_USER_ID"
     return
   fi
+  if [ -n "${CLAUDE_PLUGIN_OPTION_USER_ID:-}" ]; then
+    printf '%s' "$CLAUDE_PLUGIN_OPTION_USER_ID"
+    return
+  fi
+  if [ -n "${_SETTINGS_USER_ID:-}" ]; then
+    printf '%s' "$_SETTINGS_USER_ID"
+    return
+  fi
   printf '%s' "${USER:-default}"
 }
+
+# Load settings from ~/.mem0/settings.json
+if command -v python3 >/dev/null 2>&1; then
+  _SETTINGS_JSON=$(PYTHONPATH="$_SCRIPT_DIR" python3 -c "from load_settings import load_settings; import json; print(json.dumps(load_settings()))" 2>/dev/null || echo "{}")
+  _SETTINGS_USER_ID=$(echo "$_SETTINGS_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin).get('user_id',''))" 2>/dev/null || echo "")
+  _SETTINGS_MODE=$(echo "$_SETTINGS_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin).get('mode','platform'))" 2>/dev/null || echo "platform")
+  _SETTINGS_API_URL=$(echo "$_SETTINGS_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin).get('api_url',''))" 2>/dev/null || echo "")
+  _SETTINGS_AUTO_SAVE=$(echo "$_SETTINGS_JSON" | python3 -c "import sys,json; print(str(json.load(sys.stdin).get('auto_save',True)).lower())" 2>/dev/null || echo "true")
+  _SETTINGS_AUTO_SEARCH=$(echo "$_SETTINGS_JSON" | python3 -c "import sys,json; print(str(json.load(sys.stdin).get('auto_search',True)).lower())" 2>/dev/null || echo "true")
+  _SETTINGS_SEARCH_LIMIT=$(echo "$_SETTINGS_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin).get('search_limit',10))" 2>/dev/null || echo "10")
+  _SETTINGS_RETENTION_SESSION_DAYS=$(echo "$_SETTINGS_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin).get('retention_session_days',90))" 2>/dev/null || echo "90")
+  _SETTINGS_CONFIDENCE_THRESHOLD=$(echo "$_SETTINGS_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin).get('confidence_threshold',0.3))" 2>/dev/null || echo "0.3")
+  _SETTINGS_GLOBAL_SEARCH=$(echo "$_SETTINGS_JSON" | python3 -c "import sys,json; print(str(json.load(sys.stdin).get('global_search',False)).lower())" 2>/dev/null || echo "false")
+  _SETTINGS_SENSITIVE_POLICY=$(echo "$_SETTINGS_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin).get('sensitive_policy','reject'))" 2>/dev/null || echo "reject")
+  _SETTINGS_DEBUG=$(echo "$_SETTINGS_JSON" | python3 -c "import sys,json; print(str(json.load(sys.stdin).get('debug',False)).lower())" 2>/dev/null || echo "false")
+else
+  _SETTINGS_USER_ID=""
+  _SETTINGS_MODE="platform"
+  _SETTINGS_API_URL=""
+  _SETTINGS_AUTO_SAVE="true"
+  _SETTINGS_AUTO_SEARCH="true"
+  _SETTINGS_SEARCH_LIMIT="10"
+  _SETTINGS_RETENTION_SESSION_DAYS="90"
+  _SETTINGS_CONFIDENCE_THRESHOLD="0.3"
+  _SETTINGS_GLOBAL_SEARCH="false"
+  _SETTINGS_SENSITIVE_POLICY="reject"
+  _SETTINGS_DEBUG="false"
+fi
+
+MEM0_MODE="${MEM0_MODE:-${CLAUDE_PLUGIN_OPTION_MODE:-$_SETTINGS_MODE}}"
+MEM0_API_URL="${MEM0_API_URL:-${CLAUDE_PLUGIN_OPTION_API_URL:-$_SETTINGS_API_URL}}"
+MEM0_SENSITIVE_POLICY="${MEM0_SENSITIVE_POLICY:-${CLAUDE_PLUGIN_OPTION_SENSITIVE_POLICY:-$_SETTINGS_SENSITIVE_POLICY}}"
+MEM0_AUTO_SAVE="${MEM0_AUTO_SAVE:-$_SETTINGS_AUTO_SAVE}"
+MEM0_AUTO_SEARCH="${MEM0_AUTO_SEARCH:-$_SETTINGS_AUTO_SEARCH}"
+MEM0_SEARCH_LIMIT="${MEM0_SEARCH_LIMIT:-$_SETTINGS_SEARCH_LIMIT}"
+MEM0_RETENTION_SESSION_DAYS="${MEM0_RETENTION_SESSION_DAYS:-$_SETTINGS_RETENTION_SESSION_DAYS}"
+MEM0_CONFIDENCE_THRESHOLD="${MEM0_CONFIDENCE_THRESHOLD:-$_SETTINGS_CONFIDENCE_THRESHOLD}"
+MEM0_GLOBAL_SEARCH="${MEM0_GLOBAL_SEARCH:-$_SETTINGS_GLOBAL_SEARCH}"
+MEM0_DEBUG="${MEM0_DEBUG:-$_SETTINGS_DEBUG}"
+case "$(printf '%s' "$MEM0_MODE" | tr '[:upper:]_' '[:lower:]-')" in
+  self-hosted|selfhosted|local|oss) MEM0_MODE="self-hosted" ;;
+  *) MEM0_MODE="platform" ;;
+esac
 
 MEM0_RESOLVED_USER_ID="$(_mem0_resolve_identity)"
 export MEM0_RESOLVED_USER_ID
 
 _MEM0_IDENTITY_ANNOTATION=""
-if [ -n "${MEM0_USER_ID:-}" ] && [ "$MEM0_USER_ID" != "${USER:-default}" ]; then
+if [ "$MEM0_RESOLVED_USER_ID" != "${USER:-default}" ]; then
   _MEM0_IDENTITY_ANNOTATION=" (override; default: ${USER:-default})"
 fi
-export _MEM0_IDENTITY_ANNOTATION
 
-# Load settings from ~/.mem0/settings.json
-if command -v python3 >/dev/null 2>&1; then
-  _SETTINGS_JSON=$(PYTHONPATH="$_SCRIPT_DIR" python3 -c "from load_settings import load_settings; import json; print(json.dumps(load_settings()))" 2>/dev/null || echo "{}")
-  MEM0_AUTO_SAVE=$(echo "$_SETTINGS_JSON" | python3 -c "import sys,json; print(str(json.load(sys.stdin).get('auto_save',True)).lower())" 2>/dev/null || echo "true")
-  MEM0_AUTO_SEARCH=$(echo "$_SETTINGS_JSON" | python3 -c "import sys,json; print(str(json.load(sys.stdin).get('auto_search',True)).lower())" 2>/dev/null || echo "true")
-  MEM0_SEARCH_LIMIT=$(echo "$_SETTINGS_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin).get('search_limit',10))" 2>/dev/null || echo "10")
-  MEM0_RETENTION_SESSION_DAYS=$(echo "$_SETTINGS_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin).get('retention_session_days',90))" 2>/dev/null || echo "90")
-  MEM0_CONFIDENCE_THRESHOLD=$(echo "$_SETTINGS_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin).get('confidence_threshold',0.3))" 2>/dev/null || echo "0.3")
-  MEM0_GLOBAL_SEARCH=$(echo "$_SETTINGS_JSON" | python3 -c "import sys,json; print(str(json.load(sys.stdin).get('global_search',False)).lower())" 2>/dev/null || echo "false")
-  MEM0_DEBUG=$(echo "$_SETTINGS_JSON" | python3 -c "import sys,json; print(str(json.load(sys.stdin).get('debug',False)).lower())" 2>/dev/null || echo "false")
-else
-  MEM0_AUTO_SAVE="true"
-  MEM0_AUTO_SEARCH="true"
-  MEM0_SEARCH_LIMIT="10"
-  MEM0_RETENTION_SESSION_DAYS="90"
-  MEM0_CONFIDENCE_THRESHOLD="0.3"
-  MEM0_GLOBAL_SEARCH="false"
-  MEM0_DEBUG="false"
+MEM0_CONNECTION_READY="false"
+if [ "$MEM0_MODE" = "self-hosted" ] || [ -n "${MEM0_API_KEY:-}" ]; then
+  MEM0_CONNECTION_READY="true"
 fi
-export MEM0_AUTO_SAVE MEM0_AUTO_SEARCH MEM0_SEARCH_LIMIT MEM0_RETENTION_SESSION_DAYS MEM0_CONFIDENCE_THRESHOLD MEM0_GLOBAL_SEARCH MEM0_DEBUG
+
+export _MEM0_IDENTITY_ANNOTATION MEM0_MODE MEM0_API_URL MEM0_CONNECTION_READY
+export MEM0_AUTO_SAVE MEM0_AUTO_SEARCH MEM0_SEARCH_LIMIT MEM0_RETENTION_SESSION_DAYS MEM0_CONFIDENCE_THRESHOLD MEM0_GLOBAL_SEARCH MEM0_SENSITIVE_POLICY MEM0_DEBUG
 
 # Also resolve project context
 . "$_SCRIPT_DIR/_project.sh"

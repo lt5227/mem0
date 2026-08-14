@@ -24,6 +24,9 @@ import sys
 import urllib.error
 import urllib.request
 
+from _backend import adapt_add_payload, auth_headers, endpoint, is_configured
+from _sensitive import protect_payload
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _chunking import (
     filter_and_truncate,
@@ -33,7 +36,6 @@ from _chunking import (
 from _identity import resolve_api_key, resolve_user_id
 from _project import resolve_branch, resolve_project_id
 
-API_URL = "https://api.mem0.ai"
 HASH_STORE = os.path.expanduser("~/.mem0/import_hashes.json")
 
 
@@ -81,14 +83,16 @@ def post_memory(api_key: str, content: str, user_id: str, project_id: str, branc
         "metadata": metadata,
         "infer": False,
     }
+    try:
+        body = adapt_add_payload(protect_payload(body))
+    except ValueError as exc:
+        print(f"  [warn] Import skipped: {exc}", file=sys.stderr)
+        return False
     data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
-        f"{API_URL}/v3/memories/add/",
+        endpoint("add"),
         data=data,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Token {api_key}",
-        },
+        headers=auth_headers(api_key),
         method="POST",
     )
     try:
@@ -150,7 +154,7 @@ def cmd_cursorrules(args: list[str]) -> None:
     project_id = resolve_project_id()
     branch = resolve_branch()
 
-    if not api_key:
+    if not is_configured(api_key):
         print("Error: MEM0_API_KEY not set", file=sys.stderr)
         return
 
@@ -180,7 +184,7 @@ def cmd_copilot(args: list[str]) -> None:
     project_id = resolve_project_id()
     branch = resolve_branch()
 
-    if not api_key:
+    if not is_configured(api_key):
         print("Error: MEM0_API_KEY not set", file=sys.stderr)
         return
 
@@ -209,7 +213,7 @@ def cmd_cline(args: list[str]) -> None:
     project_id = resolve_project_id()
     branch = resolve_branch()
 
-    if not api_key:
+    if not is_configured(api_key):
         print("Error: MEM0_API_KEY not set", file=sys.stderr)
         return
 
@@ -247,7 +251,7 @@ def cmd_continue(args: list[str]) -> None:
     project_id = resolve_project_id()
     branch = resolve_branch()
 
-    if not api_key:
+    if not is_configured(api_key):
         print("Error: MEM0_API_KEY not set", file=sys.stderr)
         return
 

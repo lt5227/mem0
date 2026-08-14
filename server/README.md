@@ -35,6 +35,47 @@ This starts the stack, waits for the API and dashboard to be ready, creates the 
 
 > `make bootstrap` skips the setup wizard, so the use-case → custom-instructions step doesn't run. To add custom instructions afterwards, `POST /configure` with `{"custom_instructions": "..."}`, or run the Browser-first flow on a fresh install.
 
+### Run the API from source with only PostgreSQL in Docker
+
+Use this workflow when changing the Python SDK or FastAPI server. The API imports
+the repository's editable `mem0/` package; Docker runs only PostgreSQL/pgvector.
+
+```bash
+# From the repository root. Install Hatch once, then create the server environment.
+brew install hatch  # macOS; see https://hatch.pypa.io for other platforms
+hatch env create server
+
+# Configure server/.env for a host-side API process.
+# POSTGRES_HOST=127.0.0.1
+# POSTGRES_PORT=8432
+# HISTORY_DB_PATH=<absolute-path-to-repo>/server/history/history.db
+
+# Start only PostgreSQL, migrate the application database, and start the source API.
+docker compose -f server/docker-compose.yaml up -d postgres
+cd server
+set -a; source .env; set +a
+hatch run server:alembic upgrade head
+hatch run server:uvicorn main:app --host 127.0.0.1 --port 8888 --reload
+```
+
+For DeepSeek fact extraction with a DashScope OpenAI-compatible embedder, set:
+
+```dotenv
+MEM0_DEFAULT_LLM_PROVIDER=deepseek
+MEM0_DEFAULT_LLM_MODEL=deepseek-v4-flash
+MEM0_DEFAULT_LLM_API_KEY=<your-deepseek-key>
+
+MEM0_DEFAULT_EMBEDDER_PROVIDER=openai
+MEM0_DEFAULT_EMBEDDER_MODEL=qwen3.7-text-embedding
+MEM0_DEFAULT_EMBEDDER_API_KEY=<your-dashscope-key>
+MEM0_DEFAULT_EMBEDDER_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+MEM0_DEFAULT_EMBEDDER_DIMS=1024
+```
+
+The embedder dimension and `vector_store.config.embedding_model_dims` must stay
+identical. Use a new collection name when changing dimensions; existing pgvector
+columns cannot mix vectors of different sizes.
+
 You can override the generated credentials:
 
 ```bash

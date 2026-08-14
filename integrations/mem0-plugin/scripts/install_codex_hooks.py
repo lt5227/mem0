@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Install Mem0 lifecycle hooks into ~/.codex/hooks.json.
+"""Install Mem0 lifecycle hooks into ~/.codex/hooks.json for older Codex builds.
 
-Codex discovers hooks only at ~/.codex/hooks.json or <repo>/.codex/hooks.json,
-and has no plugin-host mechanism for auto-wiring hooks from an installed
-plugin. This installer reads the template at hooks/codex-hooks.json, rewrites
+Current Codex builds discover hooks bundled with an installed plugin. This
+compatibility installer is retained for older builds. It reads the template at
+hooks/codex-hooks.json, rewrites
 the ${PLUGIN_ROOT} placeholder to the absolute install path of this
 plugin, then merges the entries into ~/.codex/hooks.json.
 
@@ -15,10 +15,10 @@ Usage:
   python3 install_codex_hooks.py            # install or update
   python3 install_codex_hooks.py --uninstall   # remove Mem0 entries
 
-After installing, Codex requires the hooks feature flag in ~/.codex/config.toml:
+Some older builds require the hooks feature flag in ~/.codex/config.toml:
 
   [features]
-  codex_hooks = true
+  hooks = true
 """
 
 from __future__ import annotations
@@ -94,7 +94,7 @@ def feature_flag_enabled() -> bool:
     content = CONFIG_FILE.read_text()
     for line in content.splitlines():
         stripped = line.split("#", 1)[0].strip().replace(" ", "")
-        if stripped == "codex_hooks=true":
+        if stripped in {"hooks=true", "codex_hooks=true"}:
             return True
     return False
 
@@ -105,7 +105,7 @@ def print_feature_flag_hint() -> None:
     print(f"Add this to {CONFIG_FILE}:")
     print()
     print("  [features]")
-    print("  codex_hooks = true")
+    print("  hooks = true")
     print()
     print("Then restart Codex.")
 

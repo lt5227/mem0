@@ -10,7 +10,8 @@ import json
 import os
 import urllib.request
 
-SEARCH_URL = "https://api.mem0.ai/v3/memories/search/"
+from _backend import adapt_search_payload, auth_headers, endpoint, is_configured, is_self_hosted, normalize_response
+
 SEARCH_TIMEOUT = 5
 
 
@@ -33,15 +34,15 @@ def should_rerank() -> bool:
 
 
 def _do_search(api_key: str, payload: dict) -> list[dict]:
-    body = json.dumps(payload).encode()
+    body = json.dumps(adapt_search_payload(payload)).encode()
     req = urllib.request.Request(
-        SEARCH_URL,
+        endpoint("search"),
         data=body,
-        headers={"Authorization": f"Token {api_key}", "Content-Type": "application/json"},
+        headers=auth_headers(api_key),
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=SEARCH_TIMEOUT) as r:
-        data = json.loads(r.read())
+        data = normalize_response(json.loads(r.read()))
         return data if isinstance(data, list) else data.get("results", [])
 
 
@@ -58,11 +59,11 @@ def search_memories(
     threshold: float = 0.3,
     global_search: bool = False,
 ) -> list[dict]:
-    if not api_key:
+    if not is_configured(api_key):
         return []
 
     if global_search:
-        filters: dict = {"OR": [{"user_id": "*"}]}
+        filters: dict = {"user_id": user_id} if is_self_hosted() else {"OR": [{"user_id": "*"}]}
     else:
         base_clauses: list[dict] = [{"user_id": user_id}, {"app_id": project_id}]
         if metadata_type:

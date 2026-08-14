@@ -23,8 +23,10 @@ import urllib.request
 from datetime import date, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _backend import adapt_add_payload, auth_headers, endpoint, is_configured
 from _identity import resolve_api_key, resolve_user_id
 from _project import resolve_branch, resolve_project_id
+from _sensitive import protect_payload
 
 log = logging.getLogger("mem0-capture")
 log.setLevel(logging.DEBUG)
@@ -42,7 +44,6 @@ if os.environ.get("MEM0_DEBUG"):
     except OSError:
         pass
 
-API_URL = "https://api.mem0.ai"
 MAX_TAIL_LINES = 500
 MAX_USER_MESSAGES = 30
 MAX_BASH_COMMANDS = 20
@@ -179,14 +180,16 @@ def store_memory(api_key: str, content: str, user_id: str, source: str, session_
         "infer": True,
     }
 
+    try:
+        body = adapt_add_payload(protect_payload(body))
+    except ValueError as exc:
+        log.warning("Session state skipped: %s", exc)
+        return False
     data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
-        f"{API_URL}/v3/memories/add/",
+        endpoint("add"),
         data=data,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Token {api_key}",
-        },
+        headers=auth_headers(api_key),
         method="POST",
     )
 
@@ -243,7 +246,7 @@ def main():
             show_status = True
 
     api_key = resolve_api_key()
-    if not api_key:
+    if not is_configured(api_key):
         log.debug("MEM0_API_KEY not set, skipping capture")
         if show_status:
             print("✨ Mem0 — no API key, skipping capture")

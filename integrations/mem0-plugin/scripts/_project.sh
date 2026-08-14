@@ -2,25 +2,27 @@
 #
 # Resolution priority (project_id):
 #   1. MEM0_PROJECT_ID env var (explicit override)
-#   2. ~/.mem0/project_map.json lookup by $PWD (requires jq)
+#   2. ~/.mem0/project_map.json lookup by $MEM0_CWD or $PWD (requires jq)
 #   3. Git remote slug: strip protocol/prefix, strip .git, replace / and : with -
 #      e.g. git@github.com:mem0ai/mem0.git -> mem0ai-mem0
-#   4. Fallback: basename of $PWD
+#   4. Fallback: basename of the request workspace
 #
 # Branch resolution:
 #   git branch --show-current, fallback "unknown"
 
 _mem0_resolve_project_id() {
+  _mem0_cwd="${MEM0_CWD:-$PWD}"
+
   # 1. Explicit override
   if [ -n "${MEM0_PROJECT_ID:-}" ]; then
     printf '%s' "$MEM0_PROJECT_ID"
     return
   fi
 
-  # 2. project_map.json lookup by $PWD
+  # 2. project_map.json lookup by the request workspace
   _mem0_map="$HOME/.mem0/project_map.json"
   if [ -f "$_mem0_map" ] && command -v jq >/dev/null 2>&1; then
-    _mem0_mapped=$(jq -r --arg cwd "$PWD" '.[$cwd] // empty' "$_mem0_map" 2>/dev/null)
+    _mem0_mapped=$(jq -r --arg cwd "$_mem0_cwd" '.[$cwd] // empty' "$_mem0_map" 2>/dev/null)
     if [ -n "$_mem0_mapped" ]; then
       printf '%s' "$_mem0_mapped"
       return
@@ -28,7 +30,7 @@ _mem0_resolve_project_id() {
   fi
 
   # 3. Git remote slug
-  _mem0_remote_url=$(git remote get-url origin 2>/dev/null)
+  _mem0_remote_url=$(git -C "$_mem0_cwd" remote get-url origin 2>/dev/null)
   if [ -n "$_mem0_remote_url" ]; then
     _mem0_slug="$_mem0_remote_url"
     # Strip .git suffix
@@ -53,7 +55,7 @@ _mem0_resolve_project_id() {
     _mem0_slug="${_mem0_slug//:/-}"
     if [ -n "$_mem0_slug" ]; then
       printf '%s' "$_mem0_slug"
-      _MEM0_PERSIST_CWD="$PWD" _MEM0_PERSIST_SLUG="$_mem0_slug" python3 -c "
+      _MEM0_PERSIST_CWD="$_mem0_cwd" _MEM0_PERSIST_SLUG="$_mem0_slug" python3 -c "
 import os, sys
 sys.path.insert(0, '$(dirname "${BASH_SOURCE[0]:-$0}")')
 from _project import save_project_mapping
@@ -63,12 +65,12 @@ save_project_mapping(os.environ['_MEM0_PERSIST_CWD'], os.environ['_MEM0_PERSIST_
     fi
   fi
 
-  # 4. Fallback: basename of $PWD
-  printf '%s' "$(basename "$PWD")"
+  # 4. Fallback: basename of the request workspace
+  printf '%s' "$(basename "$_mem0_cwd")"
 }
 
 _mem0_resolve_branch() {
-  git branch --show-current 2>/dev/null || printf 'unknown'
+  git -C "${MEM0_CWD:-$PWD}" branch --show-current 2>/dev/null || printf 'unknown'
 }
 
 MEM0_PROJECT_ID="$(_mem0_resolve_project_id)"
