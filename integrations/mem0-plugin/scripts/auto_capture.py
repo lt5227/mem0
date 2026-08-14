@@ -22,6 +22,7 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _backend import adapt_add_payload, auth_headers, endpoint, is_configured
 from _identity import resolve_api_key, resolve_user_id
+from _instructions import load_instructions
 from _project import resolve_branch, resolve_project_id
 from _sensitive import protect_payload
 
@@ -127,6 +128,8 @@ def store_exchange(api_key: str, messages: list[dict], user_id: str,
         "metadata": metadata,
         "infer": True,
     }
+    # Apply the project's mem0.md extraction policy (custom/agent instructions).
+    body.update(load_instructions())
 
     try:
         body = adapt_add_payload(protect_payload(body))
