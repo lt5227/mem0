@@ -1,10 +1,20 @@
-# Mem0 Plugin for Claude Code, Claude Cowork, Cursor, Codex, OpenCode & Antigravity
+> **Claude Code users:** version 0.3.0 of the Claude Code plugin now lives at
+> [`integrations/claude-code-plugin`](../claude-code-plugin/) and is what `mem0@mem0-plugins` installs.
+> Update with `claude plugin marketplace update mem0-plugins` then
+> `claude plugin update mem0@mem0-plugins --scope user` — your memories carry over
+> automatically. This directory continues to serve the Cursor, Codex, Kimi,
+> Antigravity, and OpenCode integrations until they are ported. This `ll_dev`
+> branch retains the previous Claude manifest, hooks, and MCP config only for
+> local self-hosted compatibility. The official marketplace no longer points
+> to them; do not enable them alongside the 0.3.0 Claude Code plugin.
 
-Add persistent memory to your AI workflows. Store, retrieve, and manage memories across sessions using either the **Mem0 Platform** or a **self-hosted Mem0 REST API**. Works with **Claude Code** (CLI), **Claude Cowork** (desktop app), **Cursor**, **Codex**, **OpenCode**, and **Antigravity**.
+# Mem0 Plugin for Cursor, Codex, Kimi, OpenCode & Antigravity
+
+Add persistent memory to your AI workflows. Store, retrieve, and manage memories across sessions using either the **Mem0 Platform** or a **self-hosted Mem0 REST API**. Works with **Cursor**, **Codex**, **Kimi**, **OpenCode**, and **Antigravity**. For Claude Code, use [`integrations/claude-code-plugin`](../claude-code-plugin/).
 
 ## Backend selection
 
-The Claude Code and Codex plugin now use a bundled stdio MCP gateway. The gateway and lifecycle hooks read the same backend settings, so automatic search, automatic capture, and manual MCP tool calls cannot accidentally point at different Mem0 environments.
+The Codex plugin uses a bundled stdio MCP gateway. The gateway and lifecycle hooks read the same backend settings, so automatic search, automatic capture, and manual MCP tool calls cannot accidentally point at different Mem0 environments.
 
 Platform remains the default. To use a self-hosted server, configure it once from the plugin directory:
 
@@ -16,7 +26,7 @@ python3 scripts/configure_backend.py \
   --sensitive-policy reject
 ```
 
-This writes non-secret settings to `~/.mem0/settings.json`, shared by Claude Code and Codex. Restart both clients after changing it. If the self-hosted API enables authentication, provide its key through `MEM0_API_KEY`; it is sent as `X-API-Key` and is never written by this command.
+This writes non-secret settings to `~/.mem0/settings.json`. Restart Codex after changing it. If the self-hosted API enables authentication, provide its key through `MEM0_API_KEY`; it is sent as `X-API-Key` and is never written by this command.
 
 To switch back to Mem0 Platform:
 
@@ -32,20 +42,17 @@ Environment variables take precedence over `~/.mem0/settings.json`:
 | `MEM0_MODE` | `platform` or `self-hosted` | `platform` |
 | `MEM0_API_URL` | Self-hosted REST base URL | `http://127.0.0.1:8888` in self-hosted mode |
 | `MEM0_API_KEY` | Platform token or self-hosted `X-API-Key` | empty |
-| `MEM0_USER_ID` | Stable identity shared by clients | operating-system user |
+| `MEM0_USER_ID` | Stable identity | operating-system user |
 | `MEM0_PROJECT_ID` | Explicit project scope override | Git remote slug, then directory name |
 | `MEM0_SENSITIVE_POLICY` | `reject`, `redact`, or `allow` | `reject` |
 | `MEM0_AUTO_SEARCH` | Search related memories from hooks | `true` |
 | `MEM0_AUTO_SAVE` | Capture durable session context from hooks | `true` |
-| `MEM0_NATIVE_MEMORY_SYNC` | Mirror Claude Code native memory Markdown to mem0 independently of `MEM0_AUTO_SAVE` | `true` |
 
-The plugin keeps the official `user_id + app_id` project model. In self-hosted mode, `app_id=<project>` is stored transparently as `agent_id=project:<project>` because the OSS server has no `app_id` entity. Responses are mapped back to `app_id`, so bundled skills use the same contract in both modes.
+In self-hosted mode, `app_id=<project>` is stored transparently as `agent_id=project:<project>` because the OSS server has no `app_id` entity. Responses are mapped back to `app_id`, so bundled skills use the same contract in both modes.
 
-Project scope is resolved from the active client workspace, not from the plugin installation directory. Claude Code hooks pass their event `cwd`; the bundled MCP gateway uses the client's standard MCP roots. Both paths then apply the same priority: `MEM0_PROJECT_ID`, `~/.mem0/project_map.json`, Git remote slug, and finally the workspace directory name. This keeps manual MCP calls and automatic memory hooks on the same `app_id` across Claude Code and Codex, including when the plugin itself is launched from a versioned cache directory.
+Project scope is resolved from the active client workspace, not from the plugin installation directory. The bundled MCP gateway uses the client's standard MCP roots, then applies this priority: `MEM0_PROJECT_ID`, `~/.mem0/project_map.json`, Git remote slug, and finally the workspace directory name.
 
-Claude Code native auto-memory is additive, not replaced. Successful writes to native `MEMORY.md` and linked Markdown files under its `memory/` directory remain on disk and are mirrored into the active mem0 project by a PostToolUse hook. Existing native files are reconciled at session startup. Mirroring is idempotent by content hash, replaces stale mem0 revisions only after the new revision succeeds, and fails open so a backend outage or sensitive-data rejection never blocks Claude's native write. The session instructions tell Claude not to call `add_memory` again for content it just wrote to a native memory file. Set `MEM0_NATIVE_MEMORY_SYNC=false` to disable only this mirror; it is intentionally independent from `MEM0_AUTO_SAVE`.
-
-For a workspace made from several repositories, set a shared project explicitly instead of depending on root order:
+For a workspace made from several repositories, set a shared project explicitly:
 
 ```bash
 export MEM0_PROJECT_ID="my-shared-workspace"
@@ -105,21 +112,6 @@ Humans setting up Mem0 by hand should continue with Step 1 below.
 
 Choose one of the options below. Mem0 Platform requires `MEM0_API_KEY`; an unauthenticated self-hosted API does not.
 
-### Claude Code (CLI) / Claude Cowork (Desktop)
-
-Claude Code and Claude Cowork share the same plugin system.
-
-**CLI:**
-
-```
-/plugin marketplace add mem0ai/mem0
-/plugin install mem0@mem0-plugins
-```
-
-**Cowork desktop app:** Open the Cowork tab, click **Customize** in the sidebar, click **Browse plugins**, and install Mem0.
-
-This installs the full plugin including the backend-neutral MCP gateway, lifecycle hooks (automatic search and capture), and the Mem0 SDK skill.
-
 ### Codex
 
 **Option A — Direct Platform MCP** (fastest, Platform-only, MCP only):
@@ -134,7 +126,7 @@ bearer_token_env_var = "MEM0_API_KEY"
 
 Export `MEM0_API_KEY` in your shell and restart Codex. `codex mcp add` only supports stdio servers, so HTTP servers like Mem0's must be added via `config.toml` directly (or via the **Plugins → Connect to a custom MCP → Streamable HTTP** UI in the Codex app).
 
-**Option B — Sideload the plugin** (Platform or self-hosted; MCP + skills + hooks):
+**Option B — Sideload the plugin** (full experience: MCP + skills + opt-in hooks):
 
 Clone the repo and register the bundled marketplace with one CLI call:
 
@@ -145,15 +137,15 @@ codex plugin marketplace add ~/codex-plugins/mem0-source
 
 This points Codex at the repo's `.agents/plugins/marketplace.json`, which references `integrations/mem0-plugin/` as the local source. Restart Codex, run `/plugins`, and install **Mem0** from the **Mem0 Plugins** marketplace.
 
-> **Don't combine with Option A.** The plugin manifest auto-registers the bundled stdio gateway as `mem0` via `integrations/mem0-plugin/.mcp.json`; a manual entry would duplicate the tools.
+> **Don't combine with Option A.** The plugin manifest auto-registers `mem0` as an MCP server via `integrations/mem0-plugin/.codex-mcp.json` — adding a manual `[mcp_servers.mem0]` block would duplicate the registration.
 
-Codex loads hooks bundled in the plugin after you review and trust them with `/hooks`. Older Codex builds can use the compatibility installer below:
+**Optional — enable lifecycle hooks.** Codex doesn't auto-wire hooks from plugin manifests; it only reads `~/.codex/hooks.json` (or `<repo>/.codex/hooks.json`) ([docs](https://developers.openai.com/codex/hooks)). Run the bundled installer once to merge Mem0's entries:
 
 ```bash
 python3 ~/codex-plugins/mem0-source/integrations/mem0-plugin/scripts/install_codex_hooks.py
 ```
 
-The compatibility installer merges Mem0 entries into `~/.codex/hooks.json` with absolute paths pointing into your clone:
+This merges six event handlers into `~/.codex/hooks.json` with absolute paths pointing into your clone:
 
 | Event | What it does |
 |-------|--------------|
@@ -166,11 +158,11 @@ The compatibility installer merges Mem0 entries into `~/.codex/hooks.json` with 
 
 Re-running the installer is idempotent (replaces the Mem0 entries rather than duplicating) and preserves any other hooks you have. To remove: `python3 .../install_codex_hooks.py --uninstall`. If you move or delete the clone directory, re-run the installer from the new location — the hooks file stores absolute paths.
 
-On older builds, Codex hooks may also require the feature flag in `~/.codex/config.toml`:
+Codex hooks also require the `codex_hooks` feature flag in `~/.codex/config.toml`:
 
 ```toml
 [features]
-hooks = true
+codex_hooks = true
 ```
 
 The installer prints a reminder if the flag isn't set. Restart Codex after editing the config.
@@ -244,7 +236,7 @@ This runs the setup wizard which:
 3. Installs coding-optimized memory categories
 4. Shows your identity (user ID, project scope, branch)
 
-The onboarding is idempotent — safe to re-run anytime. On first session in a new project (0 memories), Claude is prompted to run it automatically.
+The onboarding is idempotent — safe to re-run anytime. On first session in a new project (0 memories), the agent is prompted to run it automatically.
 
 ## Verify it works
 
@@ -277,27 +269,26 @@ The plugin includes 17 skills accessible via `/mem0:` commands:
 
 ## What's included
 
-| Component | Claude Code / Cowork | Cursor (MCP) | Codex (Sideload) | Codex (Direct MCP) | OpenCode (Full) | OpenCode (MCP) | Antigravity |
-|-----------|:--------------------:|:------------:|:----------------:|:------------------:|:---------------:|:--------------:|:-----------:|
-| MCP Server | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| Lifecycle Hooks | Yes | No | Opt-in | No | Yes | No | Yes |
-| Mem0 SDK Skill | Yes | No | Yes | No | Yes | No | Yes |
+| Component | Cursor (MCP) | Codex (Sideload) | Codex (Direct MCP) | OpenCode (Full) | OpenCode (MCP) | Antigravity |
+|-----------|:------------:|:----------------:|:------------------:|:---------------:|:--------------:|:-----------:|
+| MCP Server | Yes | Yes | Yes | Yes | Yes | Yes |
+| Lifecycle Hooks | No | Opt-in | No | Yes | No | Yes |
+| Mem0 SDK Skill | No | Yes | No | Yes | No | Yes |
 
-- **MCP Server** — A bundled stdio gateway routes the same tools to Mem0 Platform or a configured self-hosted REST API.
-- **Lifecycle Hooks** — Automatic memory capture at key points. Claude Code, OpenCode, and Antigravity wire hooks natively when the full plugin is installed. Codex hooks are opt-in via a one-time installer (`scripts/install_codex_hooks.py`).
+- **MCP Server** — The sideloaded Codex plugin uses a bundled stdio gateway that routes the same tools to Mem0 Platform or a configured self-hosted REST API. Direct MCP connections use `mcp.mem0.ai`.
+- **Lifecycle Hooks** — Automatic memory capture at key points. OpenCode and Antigravity wire hooks natively when the full plugin is installed. Codex hooks are opt-in via a one-time installer (`scripts/install_codex_hooks.py`). The retained Claude hooks are only for the local self-hosted compatibility path and must not run alongside the 0.3.0 plugin.
 - **Mem0 SDK Skill** — Guides the AI on how to integrate the Mem0 SDK (Python & TypeScript) into your applications.
 
 ## Updating the plugin
 
 When the plugin updates (new version pulled from the marketplace, or a fresh local install), the MCP server connection in your existing session is left holding a stale handle and stops responding. **Restart your client to reconnect:**
 
-- **Claude Code:** run `/restart` in the prompt, or close and reopen the CLI.
 - **Cursor:** quit and relaunch.
 - **Codex:** restart the editor session.
 - **OpenCode:** restart the session.
 - **Antigravity:** restart the session.
 
-Your `MEM0_API_KEY` doesn't need to be re-entered — the auth header is re-read from your environment on the new session. The plugin's MCP config uses `${MEM0_API_KEY}` interpolation at session start, not at install time, so as long as the env var is set persistently (in your shell profile or `~/.claude/settings.json` `env` block), reconnection is automatic on restart.
+Your `MEM0_API_KEY` doesn't need to be re-entered — the auth header is re-read from your environment on the new session. The plugin's MCP config uses `${MEM0_API_KEY}` interpolation at session start, not at install time, so as long as the env var is set persistently (in your shell profile), reconnection is automatic on restart.
 
 If reconnection still fails after a restart, check that `MEM0_API_KEY` is reachable in the new shell (`echo $MEM0_API_KEY`) and confirm you're using a key that starts with `m0-` (from https://app.mem0.ai/dashboard/api-keys, not a legacy token).
 
