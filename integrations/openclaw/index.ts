@@ -177,7 +177,8 @@ const memoryPlugin = definePluginEntry({
 
     const provider = createProvider(cfg, api);
 
-    // Create Backend instance — PlatformBackend for platform mode, providerToBackend adapter for OSS
+    // Create Backend instance — PlatformBackend for cloud mode, provider adapter
+    // for embedded OSS and an existing self-hosted REST server.
     let backend: Backend;
     if (cfg.mode === "platform") {
       backend = new PlatformBackend({
@@ -185,7 +186,11 @@ const memoryPlugin = definePluginEntry({
         baseUrl: cfg.baseUrl ?? "https://api.mem0.ai",
       });
     } else {
-      backend = providerToBackend(provider, cfg.userId);
+      backend = providerToBackend(
+        provider,
+        cfg.userId,
+        cfg.mode === "self-hosted" ? "self-hosted" : "oss",
+      );
     }
 
     // Shared mutable state — declared together before any closures capture them.

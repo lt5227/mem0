@@ -76,6 +76,29 @@ describe("loadSkill path traversal", () => {
   });
 });
 
+describe("bundled skill runtime requirements", () => {
+  for (const skillName of ["memory-triage", "memory-dream"]) {
+    it(`${skillName} delegates provider credentials to plugin configuration`, () => {
+      const skill = loadSkill(skillName);
+      expect(skill).not.toBeNull();
+
+      const metadata = JSON.parse(skill?.frontmatter.metadata ?? "{}");
+      expect(metadata.openclaw?.requires?.env ?? []).toEqual([]);
+    });
+  }
+
+  it("injects custom category retention guidance into dream", () => {
+    const dream = loadSkill("memory-dream", {
+      categories: {
+        project: { importance: 0.8, ttl: "45d" },
+      },
+    });
+
+    expect(dream?.prompt).toContain("PROJECT");
+    expect(dream?.prompt).toContain("expires: 45d");
+  });
+});
+
 describe("normalizeModuleUrlToPath", () => {
   it("normalizes raw Windows paths before fileURLToPath conversion", () => {
     const rawWindowsMetaUrl = "C:\\Users\\example\\openclaw\\index.ts";

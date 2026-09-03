@@ -96,6 +96,34 @@ openclaw plugins update openclaw-mem0
 
 No Mem0 key needed. Vectors are stored locally in SQLite at `~/.mem0/vector_store.db` — no external database required.
 
+### Existing Self-Hosted REST Server
+
+To share the same Mem0 service and data used by Codex, ZCode, and other clients,
+point OpenClaw at that already-running server instead of creating another local
+vector store:
+
+```json5
+{
+  "plugins": {
+    "slots": { "memory": "openclaw-mem0" },
+    "entries": {
+      "openclaw-mem0": {
+        "enabled": true,
+        "config": {
+          "mode": "self-hosted",
+          "baseUrl": "http://127.0.0.1:8888",
+          "userId": "alice"
+        }
+      }
+    }
+  }
+}
+```
+
+When the server requires authentication, also set `apiKey`; self-hosted mode
+sends it through `X-API-Key`. This mode uses the server's `/memories` and
+`/search` endpoints and does not create a second embedded Mem0 store.
+
 Defaults: `text-embedding-3-small` (OpenAI) for embeddings, `gpt-5-mini` (OpenAI) for fact extraction — requires `OPENAI_API_KEY`. For a fully local setup, use Ollama for both LLM and embeddings.
 
 #### Interactive Setup (Recommended)
@@ -215,6 +243,8 @@ Enabled automatically during `openclaw mem0 init`. The agent controls memory thr
 - **Triage** — Extracts durable facts from conversations using a structured protocol. Categories, importance gates, and domain overlays control what gets stored.
 - **Recall** — Before each turn, rewrites the user message into search queries, retrieves relevant memories with reranking, and injects them into context.
 - **Dream** — Periodic memory consolidation: merges duplicates, resolves conflicts, and prunes stale entries.
+
+The bundled Triage and Dream skills call the plugin's registered `memory_*` tools and do not require provider API keys themselves. Configure credentials, backend mode, extraction LLM, and embeddings once in `openclaw-mem0`; self-hosted mode uses the models configured by the Mem0 server.
 
 When skills mode is active, the skills handle memory operations. `autoRecall` and `autoCapture` remain `true` by default alongside skills mode. The built-in `session-memory` hook is disabled to avoid conflicts.
 

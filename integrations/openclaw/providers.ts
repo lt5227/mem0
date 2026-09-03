@@ -220,6 +220,132 @@ class PlatformProvider implements Mem0Provider {
 }
 
 // ============================================================================
+// Existing Self-Hosted REST Server Provider
+// ============================================================================
+
+function flattenSelfHostedFilters(value: unknown): Record<string, unknown> {
+  const flattened: Record<string, unknown> = {};
+  const visit = (entry: unknown) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return;
+    for (const [key, item] of Object.entries(entry as Record<string, unknown>)) {
+      if (key === "AND" && Array.isArray(item)) {
+        item.forEach(visit);
+      } else if (key === "metadata" && item && typeof item === "object" && !Array.isArray(item)) {
+        visit(item);
+      } else if (key === "OR") {
+        throw new Error("Self-hosted Mem0 does not support OR filters through the OpenClaw plugin.");
+      } else {
+        flattened[key] = item;
+      }
+    }
+  };
+  visit(value);
+  return flattened;
+}
+
+export class SelfHostedProvider implements Mem0Provider {
+  private readonly baseUrl: string;
+
+  constructor(baseUrl = "http://127.0.0.1:8888", private readonly apiKey = "") {
+    this.baseUrl = baseUrl.replace(/\/+$/, "");
+  }
+
+  private async request(
+    method: string,
+    path: string,
+    body?: unknown,
+    params?: Record<string, string | number | undefined>,
+  ): Promise<any> {
+    const url = new URL(`${this.baseUrl}${path}`);
+    for (const [key, value] of Object.entries(params ?? {})) {
+      if (value !== undefined) url.searchParams.set(key, String(value));
+    }
+    const headers: Record<string, string> = {"Content-Type": "application/json"};
+    if (this.apiKey) headers["X-API-Key"] = this.apiKey;
+    const response = await fetch(url, {
+      method,
+      headers,
+      ...(body === undefined ? {} : {body: JSON.stringify(body)}),
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) {
+      const detail = await response.text().catch(() => response.statusText);
+      throw new Error(`Mem0 self-hosted API returned HTTP ${response.status}: ${detail}`);
+    }
+    if (response.status === 204) return {};
+    const text = await response.text();
+    return text ? JSON.parse(text) : {};
+  }
+
+  async add(
+    messages: Array<{role: string; content: string}>,
+    options: AddOptions,
+  ): Promise<AddResult> {
+    const metadata = {...(options.metadata ?? {})};
+    if (options.source && metadata.source === undefined) metadata.source = options.source;
+    const result = await this.request("POST", "/memories", {
+      messages,
+      user_id: options.user_id,
+      ...(options.run_id ? {run_id: options.run_id} : {}),
+      ...(Object.keys(metadata).length ? {metadata} : {}),
+      ...(options.infer !== undefined ? {infer: options.infer} : {}),
+    });
+    return normalizeAddResult(result);
+  }
+
+  async search(query: string, options: SearchOptions): Promise<MemoryItem[]> {
+    const filters = flattenSelfHostedFilters({
+      user_id: options.user_id,
+      ...(options.run_id ? {run_id: options.run_id} : {}),
+      ...(options.filters ?? {}),
+    });
+    const result = await this.request("POST", "/search", {
+      query,
+      filters,
+      ...(options.top_k !== undefined ? {top_k: options.top_k} : {}),
+      ...(options.threshold !== undefined ? {threshold: options.threshold} : {}),
+    });
+    return normalizeSearchResults(result);
+  }
+
+  async get(memoryId: string): Promise<MemoryItem> {
+    return normalizeMemoryItem(await this.request("GET", `/memories/${encodeURIComponent(memoryId)}`));
+  }
+
+  async getAll(options: ListOptions): Promise<MemoryItem[]> {
+    const result = await this.request("GET", "/memories", undefined, {
+      user_id: options.user_id,
+      run_id: options.run_id,
+      top_k: options.page_size,
+    });
+    return normalizeSearchResults(result);
+  }
+
+  async update(memoryId: string, text: string): Promise<void> {
+    await this.request("PUT", `/memories/${encodeURIComponent(memoryId)}`, {text});
+  }
+
+  async delete(memoryId: string): Promise<void> {
+    await this.request("DELETE", `/memories/${encodeURIComponent(memoryId)}`);
+  }
+
+  async deleteAll(userId: string): Promise<void> {
+    await this.request("DELETE", "/memories", undefined, {user_id: userId});
+  }
+
+  async history(memoryId: string): Promise<Array<{
+    id: string;
+    old_memory: string;
+    new_memory: string;
+    event: string;
+    created_at: string;
+  }>> {
+    const result = await this.request("GET", `/memories/${encodeURIComponent(memoryId)}/history`);
+    return Array.isArray(result) ? result : result.results ?? [];
+  }
+}
+
+// ============================================================================
 // Open-Source Provider (Self-hosted)
 // ============================================================================
 
@@ -538,6 +664,10 @@ export function createProvider(
     );
   }
 
+  if (cfg.mode === "self-hosted") {
+    return new SelfHostedProvider(cfg.baseUrl, cfg.apiKey);
+  }
+
   return new PlatformProvider(cfg.apiKey!, cfg.baseUrl);
 }
 
@@ -555,6 +685,7 @@ import type { Backend } from "./backend/base.ts";
 export function providerToBackend(
   provider: Mem0Provider,
   userId: string,
+  backendName: "oss" | "self-hosted" = "oss",
 ): Backend {
   return {
     async add(content, messages, opts = {}) {
@@ -626,7 +757,8 @@ export function providerToBackend(
       throw new Error("Entity management is only available in platform mode.");
     },
     async status() {
-      return { connected: true, backend: "oss" };
+      await provider.getAll({user_id: userId, page_size: 1});
+      return { connected: true, backend: backendName };
     },
     async entities() {
       throw new Error("Entity management is only available in platform mode.");

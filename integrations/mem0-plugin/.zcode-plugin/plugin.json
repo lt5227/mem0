@@ -1,0 +1,76 @@
+{
+  "name": "mem0",
+  "version": "0.2.18",
+  "description": "Persistent memory for ZCode. Remembers decisions, patterns, and preferences across sessions, and shares them with Claude Code and Codex.",
+  "author": {
+    "name": "Mem0",
+    "email": "support@mem0.ai",
+    "url": "https://mem0.ai"
+  },
+  "homepage": "https://mem0.ai",
+  "repository": "https://github.com/mem0ai/mem0",
+  "license": "Apache-2.0",
+  "keywords": ["memory", "personalization", "mcp", "semantic-search", "cross-agent"],
+  "skills": "skills",
+  "hooks": "hooks/zcode-hooks.json",
+  "mcpServers": {
+    "mem0": {
+      "type": "stdio",
+      "command": "bash",
+      "args": ["${ZCODE_PLUGIN_ROOT}/scripts/run_mcp_server.sh"],
+      "env": {
+        "MEM0_PLATFORM": "zcode",
+        "MEM0_MODE": "${user_config.mode}",
+        "MEM0_API_URL": "${user_config.api_url}",
+        "MEM0_API_KEY": "${user_config.api_key}",
+        "MEM0_USER_ID": "${user_config.user_id}",
+        "MEM0_SENSITIVE_POLICY": "${user_config.sensitive_policy}"
+      },
+      "timeoutMs": 60000
+    }
+  },
+  "userConfig": {
+    "mode": {
+      "type": "string",
+      "title": "Mem0 backend mode",
+      "description": "platform or self-hosted. Leave empty to inherit the shared setting from ~/.mem0/settings.json, which keeps ZCode, Claude Code, and Codex on the same backend.",
+      "default": ""
+    },
+    "api_url": {
+      "type": "string",
+      "title": "Self-hosted Mem0 API URL",
+      "description": "Base URL of the self-hosted FastAPI service, for example http://127.0.0.1:8888. Leave empty to inherit from ~/.mem0/settings.json.",
+      "default": ""
+    },
+    "user_id": {
+      "type": "string",
+      "title": "Mem0 user ID",
+      "description": "Stable identity shared by ZCode, Claude Code, and Codex. Leave empty to inherit from ~/.mem0/settings.json, falling back to the operating-system user.",
+      "default": ""
+    },
+    "api_key": {
+      "type": "string",
+      "title": "Mem0 API Key",
+      "description": "Mem0 Platform API key, or a self-hosted X-API-Key when authentication is enabled. Leave empty to inherit from the MEM0_API_KEY environment variable or your shell profile.",
+      "sensitive": true,
+      "default": ""
+    },
+    "sensitive_policy": {
+      "type": "string",
+      "title": "Sensitive data policy",
+      "description": "reject blocks memory writes containing likely credentials; redact replaces detected values; allow disables this guard. Leave empty to inherit from ~/.mem0/settings.json.",
+      "default": ""
+    }
+  },
+  "interface": {
+    "displayName": "Mem0",
+    "shortDescription": "Persistent memory layer for AI coding workflows",
+    "longDescription": "Mem0 adds long-term memory to ZCode. Decisions, user preferences, project context, and session state persist across conversations and are retrieved by semantic search. Memories are keyed by user_id plus a git-derived project id, so the same project memory is readable from ZCode, Claude Code, and Codex.",
+    "developerName": "Mem0",
+    "websiteURL": "https://mem0.ai",
+    "privacyPolicyURL": "https://mem0.ai/privacy",
+    "termsOfServiceURL": "https://mem0.ai/terms",
+    "brandColor": "#FBBF24",
+    "logo": "./logo.svg"
+  }
+}

@@ -1,0 +1,99 @@
+---
+title: ZCode
+description: "Add persistent memory to ZCode with the Mem0 plugin: MCP server, lifecycle hooks, and memory shared with Claude Code and Codex."
+---
+
+Add persistent memory to [**ZCode**](https://z.ai) with the Mem0 plugin. ZCode forgets everything between sessions. This plugin fixes that by exposing Mem0's memory tools over MCP, capturing learnings at lifecycle points, and injecting relevant context before every response.
+
+Because memories are keyed by your user ID plus a **git-derived project ID**, the same project memory is readable from ZCode, Claude Code, and Codex. A decision recorded while working in Claude Code is available the next time you open the same repository in ZCode.
+
+## Prerequisites
+
+1. ZCode installed.
+
+2. Either a self-hosted Mem0 server, or a Mem0 Platform account and API key:
+   - <a href="https://app.mem0.ai?utm_source=oss&utm_medium=integration-zcode" rel="nofollow">Sign up at app.mem0.ai</a>
+   - <a href="https://app.mem0.ai/dashboard/api-keys?utm_source=oss&utm_medium=integration-zcode" rel="nofollow">Get your API key</a> (starts with `m0-`)
+
+3. For Platform mode, add the key to your shell profile:
+
+<CodeGroup>
+```bash zsh
+echo 'export MEM0_API_KEY="m0-your-api-key"' >> ~/.zshrc
+source ~/.zshrc
+```
+
+```bash bash
+echo 'export MEM0_API_KEY="m0-your-api-key"' >> ~/.bashrc
+source ~/.bashrc
+```
+</CodeGroup>
+
+## Installation
+
+Open **Settings → Plugin Management → Discover**, press **+** to add a marketplace, and point it at the Mem0 repository (a GitHub repo, Git URL, or a local clone). Then install **Mem0** from the list and restart ZCode.
+
+Verify the result in **Settings → MCP**: the `mem0` server should report as connected, with its tools registered.
+
+<Note>
+  ZCode reads plugin manifests from `.zcode-plugin/`, and also accepts `.claude-plugin/` and `.codex-plugin/` for compatibility. The Mem0 plugin ships all three, so a single install works across clients.
+</Note>
+
+## Sharing memory across clients
+
+Every client resolves the memory scope the same way:
+
+| Key | Resolution | Result |
+| --- | --- | --- |
+| `app_id` | Git remote slug of the workspace | Same for every client and checkout |
+| `user_id` | `MEM0_USER_ID` → client plugin config → `~/.mem0/settings.json` → OS user | Same when the shared settings file is set |
+
+`~/.mem0/settings.json` is the only configuration file all three clients read, so it is the place to put settings that should apply everywhere:
+
+```json
+{
+  "mode": "self-hosted",
+  "api_url": "http://127.0.0.1:8888",
+  "user_id": "your-stable-id"
+}
+```
+
+<Info>
+  Leave ZCode's plugin options empty unless you deliberately want ZCode to diverge. Each option overrides the shared file for ZCode only, which splits your memory across two stores.
+</Info>
+
+## What the plugin does
+
+| Hook | Event | Behavior |
+| --- | --- | --- |
+| Session start | `SessionStart` | Injects the memory contract, project scope, and a recent-activity timeline |
+| Prompt relevance | `UserPromptSubmit` | Retrieves memories matching the prompt |
+| Scope enforcement | `PreToolUse` | Adds `user_id` and `app_id` defaults to every memory call |
+| Read tracking | `PreToolUse` | Records file context for later recall |
+| Native mirror | `PostToolUse` | Mirrors ZCode's own `MEMORY.md` store into Mem0 |
+| Capture | `Stop` | Stores durable learnings from the finished turn |
+
+## Differences from Claude Code
+
+ZCode's hook runtime is close to Claude Code's, with two differences that affect the plugin:
+
+- **No `PreCompact` event.** ZCode supports seven hook events, and compaction is not one of them. Compaction is instead handled on `SessionStart` with source `compact`, so the summary is captured just after the compaction rather than just before it.
+- **Hook output must be JSON.** On a clean exit ZCode reads a hook only through a JSON envelope on stdout; plain text is discarded. The plugin's hooks route through an adapter that wraps their output, so this is transparent.
+
+Native memory is also stored elsewhere: ZCode keeps its auto-memory under `~/.zcode/cli/memories/projects/<project>/memory/`, mirroring Claude Code's `~/.claude/projects/<project>/memory/`. Both are mirrored into Mem0 under separate keys, so the two clients never overwrite each other's mirrors.
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="The mem0 MCP server is not listed in Settings → MCP">
+    A plugin MCP server is dropped when a `${user_config.*}` reference has no configured value and no manifest default. Reinstall the plugin to pick up the shipped manifest, then restart ZCode.
+  </Accordion>
+
+  <Accordion title="Memories from Claude Code do not appear in ZCode">
+    Compare the scope line printed at session start in both clients. If `user` differs, set `user_id` in `~/.mem0/settings.json` and clear the per-client override. If `project` differs, the workspace has no git remote, so each client fell back to a directory name.
+  </Accordion>
+
+  <Accordion title="No status line at the start of a session">
+    Open **Settings → Plugin Management**, confirm the plugin is enabled and its `SessionStart` hook is listed as runnable, then check the ZCode log for a `plugin_hook_unsupported_event` warning.
+  </Accordion>
+</AccordionGroup>

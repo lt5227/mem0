@@ -110,6 +110,15 @@ describe("mem0ConfigSchema.parse() — mode parsing", () => {
     expect(cfg.mode).toBe("open-source");
   });
 
+  it('"self-hosted" stays as "self-hosted"', () => {
+    const cfg = mem0ConfigSchema.parse({
+      mode: "self-hosted",
+      baseUrl: "http://127.0.0.1:8888",
+    });
+    expect(cfg.mode).toBe("self-hosted");
+    expect(cfg.baseUrl).toBe("http://127.0.0.1:8888");
+  });
+
   it("any other string defaults to 'platform'", () => {
     const cfg = mem0ConfigSchema.parse({ mode: "something-else", apiKey: "k" });
     expect(cfg.mode).toBe("platform");
@@ -192,6 +201,14 @@ describe("mem0ConfigSchema.parse() — needsSetup", () => {
 
   it("is false when mode is 'open-source' (no apiKey needed)", () => {
     const cfg = mem0ConfigSchema.parse({ mode: "open-source" });
+    expect(cfg.needsSetup).toBe(false);
+  });
+
+  it("is false when mode is 'self-hosted' (apiKey is optional)", () => {
+    const cfg = mem0ConfigSchema.parse({
+      mode: "self-hosted",
+      baseUrl: "http://127.0.0.1:8888",
+    });
     expect(cfg.needsSetup).toBe(false);
   });
 

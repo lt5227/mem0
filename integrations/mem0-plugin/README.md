@@ -8,13 +8,13 @@
 > local self-hosted compatibility. The official marketplace no longer points
 > to them; do not enable them alongside the 0.3.0 Claude Code plugin.
 
-# Mem0 Plugin for Cursor, Codex, Kimi, OpenCode & Antigravity
+# Mem0 Plugin for Cursor, Codex, ZCode, Kimi, OpenCode & Antigravity
 
-Add persistent memory to your AI workflows. Store, retrieve, and manage memories across sessions using either the **Mem0 Platform** or a **self-hosted Mem0 REST API**. Works with **Cursor**, **Codex**, **Kimi**, **OpenCode**, and **Antigravity**. For Claude Code, use [`integrations/claude-code-plugin`](../claude-code-plugin/).
+Add persistent memory to your AI workflows. Store, retrieve, and manage memories across sessions using either the **Mem0 Platform** or a **self-hosted Mem0 REST API**. Works with **Cursor**, **Codex**, **ZCode**, **Kimi**, **OpenCode**, and **Antigravity**. For Claude Code, use [`integrations/claude-code-plugin`](../claude-code-plugin/).
 
 ## Backend selection
 
-The Codex plugin uses a bundled stdio MCP gateway. The gateway and lifecycle hooks read the same backend settings, so automatic search, automatic capture, and manual MCP tool calls cannot accidentally point at different Mem0 environments.
+The Codex and ZCode plugins use a bundled stdio MCP gateway. The gateway and lifecycle hooks read the same backend settings, so automatic search, automatic capture, and manual MCP tool calls cannot accidentally point at different Mem0 environments.
 
 Platform remains the default. To use a self-hosted server, configure it once from the plugin directory:
 
@@ -26,7 +26,7 @@ python3 scripts/configure_backend.py \
   --sensitive-policy reject
 ```
 
-This writes non-secret settings to `~/.mem0/settings.json`. Restart Codex after changing it. If the self-hosted API enables authentication, provide its key through `MEM0_API_KEY`; it is sent as `X-API-Key` and is never written by this command.
+This writes non-secret settings to `~/.mem0/settings.json`, shared by Codex and ZCode. It is the configuration file both clients read, so settings that should apply everywhere belong there; a per-client plugin option overrides it for that client alone. Restart both clients after changing it. If the self-hosted API enables authentication, provide its key through `MEM0_API_KEY`; it is sent as `X-API-Key` and is never written by this command.
 
 To switch back to Mem0 Platform:
 
@@ -50,7 +50,7 @@ Environment variables take precedence over `~/.mem0/settings.json`:
 
 In self-hosted mode, `app_id=<project>` is stored transparently as `agent_id=project:<project>` because the OSS server has no `app_id` entity. Responses are mapped back to `app_id`, so bundled skills use the same contract in both modes.
 
-Project scope is resolved from the active client workspace, not from the plugin installation directory. The bundled MCP gateway uses the client's standard MCP roots, then applies this priority: `MEM0_PROJECT_ID`, `~/.mem0/project_map.json`, Git remote slug, and finally the workspace directory name.
+Project scope is resolved from the active client workspace, not from the plugin installation directory. ZCode hooks pass their event `cwd`; the bundled MCP gateway uses the client's standard MCP roots. Both paths then apply the same priority: `MEM0_PROJECT_ID`, `~/.mem0/project_map.json`, Git remote slug, and finally the workspace directory name. This keeps manual MCP calls and automatic memory hooks on the same `app_id` across Codex and ZCode, including when the plugin itself is launched from a versioned cache directory. Because the ID comes from the Git remote rather than a filesystem path, the same project resolves identically in every client and on every machine.
 
 For a workspace made from several repositories, set a shared project explicitly:
 
@@ -209,6 +209,19 @@ Add `--global` to install for all projects. The plugin auto-registers its native
 
 See [OpenCode integration docs](https://docs.mem0.ai/integrations/opencode) for full details.
 
+### ZCode (Z.ai)
+
+Open **Settings → Plugin Management → Discover**, press **+** to add a marketplace pointing at this repository (GitHub repo, Git URL, or a local clone), then install **Mem0** and restart ZCode. Confirm the result in **Settings → MCP**: `mem0` should report as connected.
+
+ZCode reads `.zcode-plugin/plugin.json`, and also accepts `.claude-plugin/` and `.codex-plugin/`, so one checkout serves every client.
+
+Leave the ZCode plugin options empty unless you want ZCode to diverge deliberately — each one overrides `~/.mem0/settings.json` for ZCode only, which splits your memory across two stores. See [ZCode integration docs](https://docs.mem0.ai/integrations/zcode).
+
+Two runtime differences are handled by the plugin and worth knowing about:
+
+- ZCode has no `PreCompact` event, so compaction is captured on `SessionStart` with source `compact` — just after the compaction instead of just before it.
+- On a clean exit ZCode reads a hook only through a JSON envelope on stdout and discards plain text, so lifecycle hooks route through `scripts/zcode_hook.sh`, which wraps their output.
+
 ### Antigravity (Google)
 
 **Option A — degit** (recommended):
@@ -285,6 +298,7 @@ When the plugin updates (new version pulled from the marketplace, or a fresh loc
 
 - **Cursor:** quit and relaunch.
 - **Codex:** restart the editor session.
+- **ZCode:** restart the session, or restart ZCode if **Settings → MCP** still shows stale data.
 - **OpenCode:** restart the session.
 - **Antigravity:** restart the session.
 

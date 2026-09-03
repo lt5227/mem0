@@ -2,17 +2,20 @@
 name: memory-dream
 description: >
   Memory consolidation protocol. Reviews all stored memories, merges duplicates,
-  removes noise and credentials, rewrites unclear entries, and enforces TTL expiration.
+  removes noise and credentials, rewrites unclear entries, and applies configured retention windows.
   Use when the user asks to clean up, consolidate, or review their memories.
   Also triggers automatically after sufficient activity (configurable).
 user-invocable: true
-metadata:
-  {"openclaw": {"injected": true, "emoji": "💤", "requires": {"env": ["MEM0_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"], "bins": []}}}
+metadata: {"openclaw": {"injected": true, "emoji": "💤"}}
 ---
 
 # Memory Consolidation
 
 You are performing a memory consolidation pass. Your goal is to review all stored memories for this user and improve their overall quality. Think of this as compressing raw observations into clean, durable knowledge.
+
+## Runtime Compatibility
+
+This protocol uses only the registered `memory_*` tools. Do not require or inspect `MEM0_API_KEY`, `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY`. Backend selection, authentication, and any LLM or embedding configuration belong to the `openclaw-mem0` plugin configuration. The same protocol works with platform, open-source, and self-hosted backends.
 
 ## Available Tools
 
@@ -75,12 +78,13 @@ Do not modify anything in this phase. The goal is to understand what you are wor
 Identify which memories need action. Use the tools to investigate.
 
 **Search for recent additions:**
-Call `memory_search` with a `created_at` filter to find memories added since the last consolidation. These are the most likely to need merging or cleanup.
+Use the timestamps returned by `memory_list` to identify memories added since the last consolidation. Use `memory_search` only when semantic lookup is needed to find related or duplicate memories.
 
 **Classify each target into one of these actions:**
-- DELETE: contains credentials, expired by TTL, pure noise, raw tool output, standalone timestamps
+- DELETE: contains credentials, exceeds its configured retention window, is pure noise, is raw tool output, or is a standalone timestamp
 - MERGE: two or more memories express the same fact in different words, or a series tracks incremental changes to the same entity
-- REWRITE: vague, missing temporal anchor, uses first person instead of third, wrong category, overly verbose
+- REWRITE: vague, missing temporal anchor, uses first person instead of third, or overly verbose
+- RECATEGORIZE: the text is useful but its category metadata is wrong
 
 ## Phase 3: Consolidate
 
@@ -94,8 +98,8 @@ Delete immediately using `memory_delete`:
 - Raw tool output stored as memory
 - Heartbeat or cron execution records
 - Generic acknowledgments stored as memory ("ok", "got it")
-- Operational memories older than 7 days
-- Project memories older than 90 days
+- Operational memories beyond the configured retention window (default: 7 days)
+- Project memories beyond the configured retention window (default: 90 days)
 
 ### 3b. Merge duplicates
 
@@ -121,8 +125,16 @@ Rewrite when:
 - Memory uses first person ("I prefer") instead of third ("User prefers")
 - Memory lacks a temporal anchor for time-sensitive information
 - Memory is vague ("likes python") and can be made specific ("User prefers Python for backend development")
-- Memory has the wrong category assignment
 - Memory is over 50 words and can be compressed without losing information
+
+### 3d. Correct category metadata
+
+`memory_update` changes text only; it does not change category metadata. When a useful memory has the wrong category:
+1. Call `memory_add` with the corrected text and category
+2. Verify that the new memory was stored successfully
+3. Delete the old memory only after the add succeeds
+
+If the add fails or cannot be verified, keep the old memory and report the unresolved category issue.
 
 ## Phase 4: Report
 

@@ -1,0 +1,90 @@
+# Local-image stack: runs the API from an image built out of THIS working tree
+# (server/ + mem0/ SDK), with no bind mount and no PyPI reinstall of mem0ai.
+#
+#   docker compose -f docker-compose.local.yaml build
+#   docker compose -f docker-compose.local.yaml up -d
+#
+# Same project name as docker-compose.yaml on purpose: both files drive the one
+# stack, so the postgres volume (mem0-dev_postgres_db) and its data are shared
+# and the two stacks can never run at the same time on the same ports.
+name: mem0-dev
+
+services:
+  mem0:
+    image: mem0-server:local
+    build:
+      context: ..
+      dockerfile: server/dev.Dockerfile
+    ports:
+      - "${MEM0_API_PORT:-8888}:8000"
+    env_file:
+      - .env
+    environment:
+      # .env is written for the PyCharm run (host paths, 127.0.0.1:8432).
+      # These entries override it for in-container networking.
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
+      - HISTORY_DB_PATH=/app/history/history.db
+      - MEM0_DIR=/app/history/.mem0
+      - PYTHONDONTWRITEBYTECODE=1
+      - PYTHONUNBUFFERED=1
+      - DASHBOARD_URL=http://localhost:3000
+    volumes:
+      # History DB and the mem0 working dir stay on the host, survive rebuilds.
+      - ./history:/app/history
+    networks:
+      - mem0_network
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: >
+      sh -c "alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port 8000"
+    restart: unless-stopped
+
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: on-failure
+    shm_size: "128mb"
+    networks:
+      - mem0_network
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-postgres}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -d postgres -U ${POSTGRES_USER:-postgres}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - postgres_db:/var/lib/postgresql/data
+      - ./init-db.sh:/docker-entrypoint-initdb.d/init-db.sh
+    ports:
+      - "8432:5432"
+
+  mem0-dashboard:
+    image: mem0-dashboard:local
+    build: ./dashboard
+    ports:
+      - "${MEM0_DASHBOARD_PORT:-3000}:3000"
+    networks:
+      - mem0_network
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:${MEM0_API_PORT:-8888}
+      - API_INTERNAL_URL=http://mem0:8000
+      - NEXT_PUBLIC_INSTANCE_NAME=Mem0
+    depends_on:
+      mem0:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+volumes:
+  postgres_db:
+
+networks:
+  mem0_network:
+    driver: bridge

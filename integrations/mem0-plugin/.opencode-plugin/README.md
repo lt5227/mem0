@@ -24,6 +24,22 @@ echo 'export MEM0_API_KEY="m0-your-key"' >> ~/.zshrc && source ~/.zshrc
 
 Restart OpenCode.
 
+For the self-hosted REST server used by the multi-client plugin, keep the shared
+settings in `~/.mem0/settings.json`:
+
+```json
+{
+  "mode": "self-hosted",
+  "api_url": "http://127.0.0.1:8888",
+  "user_id": "alice"
+}
+```
+
+The OpenCode plugin reads these settings directly. An API key is optional when
+the local server has authentication disabled; when present it is sent as
+`X-API-Key`. Project scope is translated to the local server's
+`agent_id=project:<app_id>` convention, matching Codex and ZCode.
+
 ## What's included
 
 | Component | Description |

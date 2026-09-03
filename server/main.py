@@ -16,16 +16,21 @@ from errors import (
     upstream_error,
     upstream_error_handler,
 )
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from models import RequestLog, User
+from memory_store import memory_ids_from_add_response, serialize_memory
 from pydantic import BaseModel, Field
 from rate_limit import limiter
 from routers import api_keys as api_keys_router
+from routers import analytics as analytics_router
 from routers import auth as auth_router
+from routers import categories as categories_router
 from routers import entities as entities_router
+from routers import exports as exports_router
 from routers import requests as requests_router
+from routers import webhooks as webhooks_router
 from schemas import MessageResponse
 from server_state import (
     get_current_config,
@@ -37,6 +42,7 @@ from server_state import (
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from sqlalchemy import func, select
+from webhook_dispatch import dispatch_webhook_event
 
 from mem0.exceptions import ValidationError as Mem0ValidationError
 
@@ -57,7 +63,7 @@ SENSITIVE_CONFIG_KEYS = {
     "token",
 }
 SKIPPED_REQUEST_LOG_PATHS = {"/api/health", "/docs", "/redoc", "/openapi.json"}
-SKIPPED_REQUEST_LOG_PREFIXES = ("/requests",)
+SKIPPED_REQUEST_LOG_PREFIXES = ("/analytics", "/requests")
 
 BUNDLED_LLM_PROVIDERS = ("openai", "anthropic", "deepseek", "gemini")
 BUNDLED_EMBEDDER_PROVIDERS = ("openai", "gemini")
@@ -195,8 +201,12 @@ app.add_middleware(
 
 app.include_router(auth_router.router)
 app.include_router(api_keys_router.router)
+app.include_router(analytics_router.router)
+app.include_router(categories_router.router)
 app.include_router(entities_router.router)
+app.include_router(exports_router.router)
 app.include_router(requests_router.router)
+app.include_router(webhooks_router.router)
 
 
 class Message(BaseModel):
@@ -392,7 +402,7 @@ def generate_instructions(req: GenerateInstructionsRequest, _auth=Depends(verify
 
 
 @app.post("/memories", summary="Create memories")
-def add_memory(memory_create: MemoryCreate, _auth=Depends(verify_auth)):
+def add_memory(memory_create: MemoryCreate, background_tasks: BackgroundTasks, _auth=Depends(verify_auth)):
     """Store new memories."""
     if not any([memory_create.user_id, memory_create.agent_id, memory_create.run_id]):
         raise HTTPException(status_code=400, detail="At least one identifier (user_id, agent_id, run_id) is required.")
@@ -402,6 +412,14 @@ def add_memory(memory_create: MemoryCreate, _auth=Depends(verify_auth)):
         response = get_memory_instance().add(messages=[m.model_dump() for m in memory_create.messages], **params)
         if response.get("results"):
             telemetry.log_dashboard_nudge_once(DASHBOARD_URL)
+        memory_ids = memory_ids_from_add_response(response)
+        if memory_ids:
+            background_tasks.add_task(categories_router.classify_new_memories, memory_ids)
+        background_tasks.add_task(
+            dispatch_webhook_event,
+            "memory.created",
+            {"memory_ids": memory_ids, "results": response.get("results", [])},
+        )
         return JSONResponse(content=response)
     except (ValueError, Mem0ValidationError) as e:
         raise _client_error(e)
@@ -410,29 +428,10 @@ def add_memory(memory_create: MemoryCreate, _auth=Depends(verify_auth)):
 
 
 ALL_MEMORIES_LIMIT = 1000
-_RESERVED_PAYLOAD_KEYS = {"data", "user_id", "agent_id", "run_id", "hash", "created_at", "updated_at", "expiration_date"}
-
-
-def _serialize_memory(row: Any) -> Dict[str, Any]:
-    payload = getattr(row, "payload", None) or {}
-    return {
-        "id": getattr(row, "id", None),
-        "memory": payload.get("data"),
-        "user_id": payload.get("user_id"),
-        "agent_id": payload.get("agent_id"),
-        "run_id": payload.get("run_id"),
-        "hash": payload.get("hash"),
-        "expiration_date": payload.get("expiration_date"),
-        "metadata": {k: v for k, v in payload.items() if k not in _RESERVED_PAYLOAD_KEYS},
-        "created_at": payload.get("created_at"),
-        "updated_at": payload.get("updated_at"),
-    }
-
-
 def _list_all_memories(limit: int = ALL_MEMORIES_LIMIT) -> Dict[str, Any]:
     results = get_memory_instance().vector_store.list(top_k=limit)
     rows = results[0] if results and isinstance(results, list) and isinstance(results[0], list) else results or []
-    return {"results": [_serialize_memory(row) for row in rows]}
+    return {"results": [serialize_memory(row) for row in rows]}
 
 
 @app.get("/memories", summary="Get memories")
@@ -477,7 +476,7 @@ def get_memory(memory_id: str, _auth=Depends(verify_auth)):
 
 
 @app.post("/search", summary="Search memories")
-def search_memories(search_req: SearchRequest, _auth=Depends(verify_auth)):
+def search_memories(search_req: SearchRequest, background_tasks: BackgroundTasks, _auth=Depends(verify_auth)):
     """Search for memories based on a query."""
     try:
         filters = search_req.filters or {}
@@ -502,7 +501,14 @@ def search_memories(search_req: SearchRequest, _auth=Depends(verify_auth)):
             params["explain"] = search_req.explain
         if search_req.show_expired is not None:
             params["show_expired"] = search_req.show_expired
-        return get_memory_instance().search(query=search_req.query, filters=filters, **params)
+        response = get_memory_instance().search(query=search_req.query, filters=filters, **params)
+        results = response.get("results", []) if isinstance(response, dict) else response or []
+        background_tasks.add_task(
+            dispatch_webhook_event,
+            "memory.searched",
+            {"query": search_req.query, "filters": filters, "result_count": len(results)},
+        )
+        return response
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:
@@ -512,7 +518,12 @@ def search_memories(search_req: SearchRequest, _auth=Depends(verify_auth)):
 
 
 @app.put("/memories/{memory_id}", summary="Update a memory")
-def update_memory(memory_id: str, updated_memory: MemoryUpdate, _auth=Depends(verify_auth)):
+def update_memory(
+    memory_id: str,
+    updated_memory: MemoryUpdate,
+    background_tasks: BackgroundTasks,
+    _auth=Depends(verify_auth),
+):
     """Update an existing memory."""
     try:
         fields_set = getattr(updated_memory, "model_fields_set", getattr(updated_memory, "__fields_set__", set()))
@@ -523,7 +534,13 @@ def update_memory(memory_id: str, updated_memory: MemoryUpdate, _auth=Depends(ve
             params["metadata"] = updated_memory.metadata
         if "expiration_date" in fields_set:
             params["expiration_date"] = updated_memory.expiration_date
-        return get_memory_instance().update(**params)
+        response = get_memory_instance().update(**params)
+        background_tasks.add_task(
+            dispatch_webhook_event,
+            "memory.updated",
+            {"memory_id": memory_id, "changes": updated_memory.model_dump(exclude_unset=True)},
+        )
+        return response
     except (ValueError, Mem0ValidationError) as e:
         raise _client_error(e)
     except Exception:
@@ -540,10 +557,16 @@ def memory_history(memory_id: str, _auth=Depends(verify_auth)):
 
 
 @app.delete("/memories/{memory_id}", summary="Delete a memory", response_model=MessageResponse)
-def delete_memory(memory_id: str, _auth=Depends(verify_auth)):
+def delete_memory(memory_id: str, background_tasks: BackgroundTasks, _auth=Depends(verify_auth)):
     """Delete a specific memory by ID."""
     try:
+        previous = get_memory_instance().get(memory_id=memory_id)
         get_memory_instance().delete(memory_id=memory_id)
+        background_tasks.add_task(
+            dispatch_webhook_event,
+            "memory.deleted",
+            {"memory_id": memory_id, "memory": previous},
+        )
         return MessageResponse(message="Memory deleted successfully")
     except (ValueError, Mem0ValidationError) as e:
         raise _client_error(e)
@@ -553,6 +576,7 @@ def delete_memory(memory_id: str, _auth=Depends(verify_auth)):
 
 @app.delete("/memories", summary="Delete all memories", response_model=MessageResponse)
 def delete_all_memories(
+    background_tasks: BackgroundTasks,
     user_id: Optional[str] = None,
     run_id: Optional[str] = None,
     agent_id: Optional[str] = None,
@@ -566,6 +590,11 @@ def delete_all_memories(
             k: v for k, v in {"user_id": user_id, "run_id": run_id, "agent_id": agent_id}.items() if v
         }
         get_memory_instance().delete_all(**params)
+        background_tasks.add_task(
+            dispatch_webhook_event,
+            "memory.deleted",
+            {"bulk": True, "filters": params},
+        )
         return MessageResponse(message="All relevant memories deleted")
     except Exception:
         raise upstream_error()

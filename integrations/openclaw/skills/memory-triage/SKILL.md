@@ -6,8 +6,7 @@ description: >
   Handles identity, preferences, decisions, configurations, rules,
   projects, and relationships. Loaded by the openclaw-mem0 plugin when skills mode is active.
 user-invocable: false
-metadata:
-  {"openclaw": {"always": false, "injected": true, "emoji": "🧠", "requires": {"env": ["MEM0_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"], "bins": []}}}
+metadata: {"openclaw": {"always": false, "injected": true, "emoji": "🧠"}}
 ---
 
 # Memory Protocol
@@ -17,6 +16,10 @@ You have persistent long-term memory powered by mem0. After responding to the us
 Your primary role is to extract relevant pieces of information from the conversation and organize them into distinct, manageable facts. This allows for easy retrieval and personalization in future interactions.
 
 **The core question**: "Would a new agent — with no prior context — benefit from knowing this?" If no → do nothing. Most turns produce zero memory operations. That is correct and expected.
+
+## Runtime Compatibility
+
+This protocol uses only the registered `memory_*` tools. Do not require or inspect `MEM0_API_KEY`, `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY`. Backend selection, authentication, and any LLM or embedding configuration belong to the `openclaw-mem0` plugin configuration. The same protocol works with platform, open-source, and self-hosted backends.
 
 ## Available Tools
 
@@ -200,7 +203,7 @@ Do not store characterizations from assistant messages (e.g., "user seems excite
 
 ## How to Store
 
-Use `memory_add` with the `facts` array. All facts in one call MUST share the same category because category determines retention policy (TTL, immutability).
+Use `memory_add` with the `facts` array. All facts in one call MUST share the same category because category is stored as handling metadata and selects the configured importance and retention guidance. Automatic TTL or immutability enforcement is backend-dependent and must not be assumed.
 
 ```
 memory_add(

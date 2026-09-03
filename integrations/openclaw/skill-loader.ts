@@ -339,8 +339,12 @@ export function loadSkill(
     }
   }
 
-  // Inject user-configured categories into triage skill prompt
-  if (skillName === "memory-triage" && config.categories) {
+  // Inject user-configured categories into triage and dream prompts so both
+  // extraction and consolidation use the same retention guidance.
+  if (
+    (skillName === "memory-triage" || skillName === "memory-dream") &&
+    config.categories
+  ) {
     const mergedCats = resolveCategories(config);
     parts.push(renderCategoriesBlock(mergedCats));
   }
@@ -406,7 +410,7 @@ export function loadTriagePrompt(config: SkillsConfig = {}): string {
     parts.push("## Tool Usage");
     parts.push("");
     parts.push(
-      "Batch facts by CATEGORY. All facts in one memory_add call must share the same category because category determines retention policy (TTL, immutability). If a turn has facts in different categories, make one call per category.",
+      "Batch facts by CATEGORY. All facts in one memory_add call must share the same category because category records handling metadata and selects configured importance and retention guidance. Do not assume the backend enforces TTL or immutability. If a turn has facts in different categories, make one call per category.",
     );
     parts.push("");
     parts.push("FORMAT (single category):");
@@ -577,7 +581,7 @@ export function loadCompactTriagePrompt(config: SkillsConfig = {}): string {
   parts.push("## Tool Usage");
   parts.push("");
   parts.push(
-    "Batch facts by CATEGORY. All facts in one memory_add call must share the same category because category determines retention policy (TTL, immutability). If a turn has facts in different categories, make one call per category.",
+    "Batch facts by CATEGORY. All facts in one memory_add call must share the same category because category records handling metadata and selects configured importance and retention guidance. Do not assume the backend enforces TTL or immutability. If a turn has facts in different categories, make one call per category.",
   );
   parts.push(
     'Format: memory_add(facts: ["User is Alex, backend engineer at Stripe, PST timezone"], category: "identity")',

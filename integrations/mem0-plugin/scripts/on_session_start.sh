@@ -11,6 +11,17 @@ export MEM0_CWD
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 . "$SCRIPT_DIR/_identity.sh" 2>/dev/null || true
+
+# Which client's native memory store backs this session. ZCode keeps a
+# structural clone of Claude Code's store (a MEMORY.md index plus topic files)
+# under ~/.zcode/cli/memories/projects/<slug>-<hash>/memory, so the same mirror
+# logic applies -- only the location and the label differ.
+_NATIVE_CLIENT="claude"
+_NATIVE_LABEL="Claude Code"
+if [ "${MEM0_PLATFORM:-}" = "zcode" ]; then
+  _NATIVE_CLIENT="zcode"
+  _NATIVE_LABEL="ZCode"
+fi
 SOURCE=$(echo "$INPUT" | jq -r '.source // "startup"' 2>/dev/null || echo "startup")
 
 if [ "$SOURCE" = "startup" ]; then
@@ -119,7 +130,7 @@ ${_SCOPE_INSTR}
 
 After completing a substantial task or making a durable decision, proactively store only reusable learnings via \`add_memory\`: confirmed decisions, stable user preferences, conventions, validated bug fixes, and durable constraints. Skip routine progress, guesses, and transient details. Never store API keys, passwords, tokens, private keys, or other sensitive data.
 
-Claude Code native memory is mirrored to mem0 automatically after a successful native Markdown write. When you write the same learning to native \`MEMORY.md\` or a linked topic file, do not also call \`add_memory\` for that content.
+${_NATIVE_LABEL} native memory is mirrored to mem0 automatically after a successful native Markdown write. When you write the same learning to native \`MEMORY.md\` or a linked topic file, do not also call \`add_memory\` for that content.
 
 BANNER
 
@@ -159,10 +170,10 @@ if [ "$SOURCE" = "startup" ]; then
     fi
   fi
 
-  _PROJ_KEY=$(printf '%s' "$MEM0_CWD_RESOLVED" | tr '/' '-')
-  _NATIVE_MEMORY_DIR="$HOME/.claude/projects/${_PROJ_KEY}/memory"
-  if [ -d "$_NATIVE_MEMORY_DIR" ]; then
-    echo "Claude native memory detected. Native Markdown remains enabled and is mirrored to mem0."
+  _NATIVE_MEMORY_DIR=$(python3 "$SCRIPT_DIR/native_memory_sync.py" \
+    --print-dir "$MEM0_CWD_RESOLVED" --client "$_NATIVE_CLIENT" 2>/dev/null || echo "")
+  if [ -n "$_NATIVE_MEMORY_DIR" ] && [ -d "$_NATIVE_MEMORY_DIR" ]; then
+    echo "${_NATIVE_LABEL} native memory detected. Native Markdown remains enabled and is mirrored to mem0."
     MEM0_CWD="$MEM0_CWD_RESOLVED" \
       python3 "$SCRIPT_DIR/native_memory_sync.py" --scan "$_NATIVE_MEMORY_DIR" --cwd "$MEM0_CWD_RESOLVED" 2>/dev/null &
   fi

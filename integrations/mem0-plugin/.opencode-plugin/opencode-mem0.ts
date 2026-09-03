@@ -4,7 +4,6 @@
 // (no MCP server required).
 import type {Plugin} from "@opencode-ai/plugin";
 import {tool} from "@opencode-ai/plugin";
-import {MemoryClient} from "mem0ai";
 import {userInfo} from "os";
 import {basename, resolve, dirname} from "path";
 import {randomBytes} from "crypto";
@@ -26,9 +25,11 @@ import {
 import {asScope, scopeSearchFilters, scopeWriteParams, resolveDefaultScope, SCOPE_GUIDANCE, type Scope} from "./scope";
 import {parseProjectFromRemote} from "./project";
 import {resolveApiKey} from "./api-key";
+import {resolveBackendSettings, SelfHostedMemoryClient} from "./self-hosted";
 
-async function getUserId(): Promise<string> {
+async function getUserId(configuredUserId?: string): Promise<string> {
   if (process.env.MEM0_USER_ID) return process.env.MEM0_USER_ID;
+  if (configuredUserId) return configuredUserId;
   try {
     return userInfo().username;
   } catch {
@@ -136,7 +137,7 @@ function apiKeyFingerprint(apiKey: string): string {
   return createHash("sha256").update(apiKey).digest("hex").slice(0, 16);
 }
 
-async function autoSetupCategories(mem0: MemoryClient, apiKey: string): Promise<void> {
+async function autoSetupCategories(mem0: any, apiKey: string): Promise<void> {
   const stateDir = join(homedir(), ".mem0");
   const stateFile = join(stateDir, "categories_setup.json");
   const keyFp = apiKeyFingerprint(apiKey);
@@ -260,8 +261,9 @@ const Mem0Plugin: Plugin = async (ctx) => {
   const {$, client} = ctx;
 
   const apiKey = resolveApiKey();
+  const backendSettings = resolveBackendSettings();
 
-  if (!apiKey) {
+  if (backendSettings.mode === "platform" && !apiKey) {
     try {
       await client.app.log({
         body: {
@@ -276,8 +278,10 @@ const Mem0Plugin: Plugin = async (ctx) => {
     return {};
   }
 
-  const mem0 = new MemoryClient({apiKey});
-  const userId = await getUserId();
+  const userId = await getUserId(backendSettings.userId);
+  const mem0: any = backendSettings.mode === "self-hosted"
+    ? new SelfHostedMemoryClient(backendSettings.apiUrl!, userId, apiKey)
+    : new (await import("mem0ai")).MemoryClient({apiKey});
   const appId = await getProjectId($);
   const branch = await getBranch($);
   const stats = {adds: 0, searches: 0, messages: 0};
@@ -324,8 +328,10 @@ const Mem0Plugin: Plugin = async (ctx) => {
   }
 
   // Auto-configure coding categories in background (idempotent, never blocks)
-  Promise.resolve().then(() => autoSetupCategories(mem0, apiKey)).catch(() => {
-  });
+  if (backendSettings.mode === "platform") {
+    Promise.resolve().then(() => autoSetupCategories(mem0, apiKey)).catch(() => {
+    });
+  }
 
   // Register a `/mem0-<skill>` slash command per bundled skill. OpenCode's TUI
   // slash menu is populated from `config.command` entries (skills discovered via

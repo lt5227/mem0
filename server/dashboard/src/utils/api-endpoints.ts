@@ -32,3 +32,27 @@ export const ENTITY_ENDPOINTS = {
   BY_ID: (type: string, id: string) =>
     `/entities/${type}/${encodeURIComponent(id)}`,
 } as const;
+
+export const CATEGORY_ENDPOINTS = {
+  BASE: "/categories",
+  BY_ID: (categoryId: string) => `/categories/${categoryId}`,
+  ASSIGN: "/categories/assign",
+  CLASSIFY: "/categories/classify",
+} as const;
+
+export const WEBHOOK_ENDPOINTS = {
+  BASE: "/webhooks",
+  BY_ID: (webhookId: string) => `/webhooks/${webhookId}`,
+  TEST: (webhookId: string) => `/webhooks/${webhookId}/test`,
+  ROTATE_SECRET: (webhookId: string) => `/webhooks/${webhookId}/rotate-secret`,
+  DELIVERIES: "/webhooks/deliveries/recent",
+} as const;
+
+export const ANALYTICS_ENDPOINTS = {
+  BASE: "/analytics",
+} as const;
+
+export const EXPORT_ENDPOINTS = {
+  PREVIEW: "/exports/preview",
+  DOWNLOAD: "/exports/download",
+} as const;

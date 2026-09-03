@@ -154,9 +154,16 @@ Once logged in, the dashboard exposes:
 - **Requests** — live audit log of API calls (method, path, status, latency).
 - **Memories** — browse memories, filter by user ID.
 - **Entities** — list every `user_id`, `agent_id`, and `run_id` that owns memories, with counts. Delete an entity to cascade-delete its memories.
+- **Categories** — create a local taxonomy, manually assign memories, or classify them automatically with the configured LLM.
+- **Webhooks** — subscribe endpoints to memory lifecycle events, test deliveries, rotate signing secrets, and inspect delivery history.
+- **Analytics** — inspect request volume, success rate, latency, operation mix, and status codes across selectable time ranges.
+- **Export** — preview and download filtered memory data as JSON or CSV, or download the portable JSON Schema.
 - **API Keys** — create, label, and revoke per-user keys.
 - **Configuration** — runtime LLM and embedder override. Changes persist to the app database and reapply on restart, layered over the values from your `.env`.
 - **Settings** — account profile and password.
+
+The design and API boundaries for these local data tools are documented in
+[`LOCAL_DATA_TOOLS.md`](LOCAL_DATA_TOOLS.md).
 
 ## Telemetry
 

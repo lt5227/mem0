@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -38,9 +39,41 @@ MAX_FILE_SIZE = 200_000
 MAX_CHUNK_CHARS = 8_000
 SOURCE = "claude-native-memory"
 
+# Native memory roots, keyed by the home-directory marker that identifies the
+# client. ZCode stores its auto-memory at
+# ~/.zcode/cli/memories/projects/<slug>-<hash>/memory/, a structural clone of
+# Claude Code's ~/.claude/projects/<key>/memory/ -- same MEMORY.md index plus
+# topic files, loaded into context the same way.
+NATIVE_ROOTS = {".claude": "claude", ".zcode": "zcode"}
+NATIVE_LABELS = {"claude": "Claude", "zcode": "ZCode"}
+
+
+def native_source(client: str) -> str:
+    """Per-client metadata.source.
+
+    Both clients name their index file memory/MEMORY.md, and mirrors are
+    de-duplicated on (source, file). Sharing one source would make each
+    client's sync delete the other's mirror on every write, so the client is
+    part of the key. "claude" keeps the original literal to stay compatible
+    with mirrors written before ZCode support existed.
+    """
+    return SOURCE if client == "claude" else f"{client}-native-memory"
+
+
+def native_memory_client(path: Path) -> str | None:
+    """Return the client owning a native memory path, or None if it is not one."""
+    try:
+        resolved = path.expanduser().resolve(strict=False)
+    except OSError:
+        return None
+    for marker, client in NATIVE_ROOTS.items():
+        if marker in resolved.parts:
+            return client
+    return None
+
 
 def native_memory_name(path: Path) -> str | None:
-    """Return a stable memory-relative name for Claude native memory Markdown."""
+    """Return a stable memory-relative name for native memory Markdown."""
     try:
         resolved = path.expanduser().resolve(strict=False)
     except OSError:
@@ -49,14 +82,50 @@ def native_memory_name(path: Path) -> str | None:
         return None
 
     parts = resolved.parts
-    try:
-        claude_index = parts.index(".claude")
-        memory_index = parts.index("memory", claude_index + 1)
-    except ValueError:
-        return None
-    if memory_index >= len(parts) - 1:
-        return None
-    return "/".join(parts[memory_index:])
+    for marker in NATIVE_ROOTS:
+        try:
+            root_index = parts.index(marker)
+            # "memories" never matches: index() compares whole path segments.
+            memory_index = parts.index("memory", root_index + 1)
+        except ValueError:
+            continue
+        if memory_index >= len(parts) - 1:
+            return None
+        return "/".join(parts[memory_index:])
+    return None
+
+
+def zcode_project_key(cwd: str) -> str:
+    """Reproduce ZCode's native-memory project key.
+
+    From the shipped bundle (resolveProjectMemoryDir):
+
+        r = path.resolve(workspacePath)
+        o = workspaceIdentity || (win32 ? r.toLowerCase() : r)
+        n = sha256(o).hex.slice(0, 16)
+        i = workspaceIdentity ? "project" : slug(basename(r) || "project")
+        -> join(cliStorageRoot, "memories", "projects", `${i}-${n}`, "memory")
+
+    where slug lowercases, collapses every run outside [a-z0-9._-] to "-",
+    trims leading/trailing "-", and truncates to 48 characters. Verified
+    against all three project keys present in a live ~/.zcode install.
+    """
+    resolved = os.path.abspath(os.path.expanduser(cwd))
+    digest_source = resolved.lower() if sys.platform == "win32" else resolved
+    digest = hashlib.sha256(digest_source.encode("utf-8")).hexdigest()[:16]
+    slug = re.sub(r"[^a-z0-9._-]+", "-", os.path.basename(resolved).lower())
+    slug = re.sub(r"^-+|-+$", "", slug)[:48] or "project"
+    return f"{slug}-{digest}"
+
+
+def native_memory_dir(cwd: str, client: str) -> Path | None:
+    """Directory holding a client's native memory Markdown for one workspace."""
+    if client == "zcode":
+        return Path.home() / ".zcode" / "cli" / "memories" / "projects" / zcode_project_key(cwd) / "memory"
+    if client == "claude":
+        key = os.path.abspath(os.path.expanduser(cwd)).replace("/", "-")
+        return Path.home() / ".claude" / "projects" / key / "memory"
+    return None
 
 
 def chunk_content(content: str) -> list[str]:
@@ -105,16 +174,18 @@ def wait_for_event(api_key: str, result: Any, *, attempts: int = 8) -> bool:
     return False
 
 
-def find_existing(api_key: str, user_id: str, project_id: str, filename: str) -> list[dict[str, Any]] | None:
+def find_existing(
+    api_key: str, user_id: str, project_id: str, filename: str, source: str = SOURCE
+) -> list[dict[str, Any]] | None:
     """Find prior mirrors for one native file; return None when search fails."""
     payload = adapt_search_payload(
         {
-            "query": f"Claude native memory {filename}",
+            "query": f"native memory {filename}",
             "filters": {
                 "AND": [
                     {"user_id": user_id},
                     {"app_id": project_id},
-                    {"metadata": {"source": SOURCE}},
+                    {"metadata": {"source": source}},
                     {"metadata": {"file": filename}},
                 ]
             },
@@ -140,7 +211,7 @@ def find_existing(api_key: str, user_id: str, project_id: str, filename: str) ->
         item
         for item in results
         if isinstance(item, dict)
-        and item.get("metadata", {}).get("source") == SOURCE
+        and item.get("metadata", {}).get("source") == source
         and item.get("metadata", {}).get("file") == filename
     ]
 
@@ -166,10 +237,11 @@ def post_chunk(
     content_hash: str,
     chunk_index: int,
     chunk_count: int,
+    client: str = "claude",
 ) -> bool:
     metadata: dict[str, Any] = {
         "type": "native_memory",
-        "source": SOURCE,
+        "source": native_source(client),
         "file": filename,
         "content_hash": content_hash,
         "chunk_index": chunk_index,
@@ -181,7 +253,10 @@ def post_chunk(
         "messages": [
             {
                 "role": "user",
-                "content": f"## Claude Native Memory: {filename}\n\nProject: {project_id}\n\n{content}",
+                "content": (
+                    f"## {NATIVE_LABELS.get(client, client.title())} Native Memory: {filename}"
+                    f"\n\nProject: {project_id}\n\n{content}"
+                ),
             }
         ],
         "user_id": user_id,
@@ -230,7 +305,8 @@ def delete_records(api_key: str, records: list[dict[str, Any]]) -> None:
 
 def sync_file(path: Path, cwd: str) -> bool:
     filename = native_memory_name(path)
-    if filename is None or not path.is_file():
+    client = native_memory_client(path)
+    if filename is None or client is None or not path.is_file():
         return False
     try:
         if path.stat().st_size > MAX_FILE_SIZE:
@@ -247,7 +323,7 @@ def sync_file(path: Path, cwd: str) -> bool:
     user_id = resolve_user_id()
     project_id = resolve_project_id(cwd)
     branch = resolve_branch(cwd)
-    records = find_existing(api_key, user_id, project_id, filename)
+    records = find_existing(api_key, user_id, project_id, filename, native_source(client))
     if records is None:
         return False
 
@@ -271,6 +347,7 @@ def sync_file(path: Path, cwd: str) -> bool:
             content_hash=content_hash,
             chunk_index=index,
             chunk_count=len(chunks),
+            client=client,
         ):
             return False
 
@@ -303,7 +380,18 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scan", type=Path, help="Sync every Markdown file under a native memory directory")
     parser.add_argument("--cwd", default="", help="Workspace used to resolve the mem0 project scope")
+    parser.add_argument("--print-dir", metavar="CWD", help="Print the native memory directory for --client and exit")
+    parser.add_argument("--client", default="claude", choices=sorted(NATIVE_ROOTS.values()))
     args = parser.parse_args()
+
+    # --print-dir is a pure path query used by the session-start hook to decide
+    # whether a native memory store exists; it must answer even when syncing
+    # is switched off.
+    if args.print_dir:
+        directory = native_memory_dir(args.print_dir, args.client)
+        if directory is not None:
+            print(directory)
+        return 0
 
     if not _native_sync_enabled():
         return 0

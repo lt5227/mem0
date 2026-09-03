@@ -180,26 +180,29 @@ export const mem0ConfigSchema = {
     const cfg = value as Record<string, unknown>;
     assertAllowedKeys(cfg, ALLOWED_KEYS, "openclaw-mem0 config");
 
-    // Only two modes: "platform" (default) or "open-source"
+    // Platform, embedded open-source, or an existing self-hosted REST server.
     if (
       typeof cfg.mode === "string" &&
       cfg.mode !== "platform" &&
-      cfg.mode !== "open-source"
+      cfg.mode !== "open-source" &&
+      cfg.mode !== "self-hosted"
     ) {
       console.warn(
-        `[mem0] Unknown mode "${cfg.mode}" — expected "platform" or "open-source". Defaulting to "platform".`,
+        `[mem0] Unknown mode "${cfg.mode}" — expected "platform", "open-source", or "self-hosted". Defaulting to "platform".`,
       );
     }
     const mode: Mem0Mode =
-      cfg.mode === "open-source" ? "open-source" : "platform";
+      cfg.mode === "open-source" || cfg.mode === "self-hosted"
+        ? cfg.mode
+        : "platform";
 
     // Resolve API key: pluginConfig → fileConfig fallback (from openclaw.json plugin section)
     let resolvedApiKey =
       typeof cfg.apiKey === "string" ? cfg.apiKey : undefined;
     let resolvedBaseUrl =
       typeof cfg.baseUrl === "string" ? cfg.baseUrl : undefined;
-    if (mode === "platform" && !resolvedApiKey && fileConfig) {
-      if (fileConfig.apiKey) resolvedApiKey = fileConfig.apiKey;
+    if ((mode === "platform" || mode === "self-hosted") && fileConfig) {
+      if (!resolvedApiKey && fileConfig.apiKey) resolvedApiKey = fileConfig.apiKey;
       if (fileConfig.baseUrl) resolvedBaseUrl = fileConfig.baseUrl;
     }
 

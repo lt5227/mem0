@@ -2,7 +2,7 @@
   "id": "openclaw-mem0",
   "name": "Memory (Mem0)",
   "description": "Mem0 memory backend for OpenClaw — platform (mem0.ai cloud) or self-hosted open-source. Auto-recall and auto-capture are opt-in (disabled by default). Supports OpenAI, Anthropic, Ollama (fully local), Qdrant, and PGVector providers.",
-  "version": "1.0.15",
+  "version": "1.0.18",
   "kind": "memory",
   "skills": ["skills"],
   "commandAliases": [
@@ -73,7 +73,7 @@
   "uiHints": {
     "mode": {
       "label": "Mode",
-      "help": "\"platform\" for Mem0 cloud, \"open-source\" for self-hosted"
+      "help": "\"platform\" for Mem0 cloud, \"open-source\" for an embedded store, or \"self-hosted\" for an existing REST server"
     },
     "apiKey": {
       "label": "Mem0 API Key",
@@ -156,9 +156,10 @@
         "type": "string",
         "enum": [
           "platform",
-          "open-source"
+          "open-source",
+          "self-hosted"
         ],
-        "description": "Required. 'platform' requires MEM0_API_KEY. 'open-source' requires OPENAI_API_KEY (default) or no keys with Ollama."
+        "description": "Required. 'platform' uses Mem0 Cloud; 'open-source' embeds the OSS SDK; 'self-hosted' connects to an existing Mem0 REST server."
       },
       "apiKey": {
         "type": "string",
@@ -170,7 +171,7 @@
       },
       "baseUrl": {
         "type": "string",
-        "description": "API base URL override (default: https://api.mem0.ai)"
+        "description": "API base URL override (default: https://api.mem0.ai, or http://127.0.0.1:8888 in self-hosted mode)"
       },
       "userEmail": {
         "type": "string",

@@ -34,6 +34,7 @@ _PLATFORM_MANIFESTS = {
     "cursor": ("..", ".cursor-plugin", "plugin.json"),
     "codex": ("..", ".codex-plugin", "plugin.json"),
     "kimi": ("..", ".kimi-plugin", "plugin.json"),
+    "zcode": ("..", ".zcode-plugin", "plugin.json"),
 }
 
 
@@ -77,6 +78,13 @@ def detect_platform() -> str:
         return "antigravity"
     if os.environ.get("KIMI_PLUGIN_ROOT"):
         return "kimi"
+    # ZCode must be checked before Claude Code: it exports CLAUDE_PLUGIN_ROOT
+    # and CLAUDE_PLUGIN_DATA as aliases of its own ZCODE_* variables, so the
+    # Claude branch below would otherwise swallow every ZCode session.
+    if os.environ.get("ZCODE_PLUGIN_ROOT"):
+        return "zcode"
+    if os.environ.get("CLAUDE_PLUGIN_ROOT"):
+        return "claude-code"
     if os.environ.get("PLUGIN_ROOT"):
         return "codex"
     if os.environ.get("CURSOR_PLUGIN_ROOT"):

@@ -2,7 +2,7 @@
  * Shared type definitions for the OpenClaw Mem0 plugin.
  */
 
-export type Mem0Mode = "platform" | "open-source";
+export type Mem0Mode = "platform" | "open-source" | "self-hosted";
 
 export type Mem0Config = {
   mode: Mem0Mode;

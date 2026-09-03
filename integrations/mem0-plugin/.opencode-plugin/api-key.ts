@@ -12,13 +12,15 @@ export function parseApiKeyLine(line: string): string | undefined {
   return value && !value.startsWith("$") ? value : undefined;
 }
 
-export function resolveApiKey(env: NodeJS.ProcessEnv = process.env, homeDir = homedir()): string {
+export function resolveApiKey(env: NodeJS.ProcessEnv = process.env, homeDir?: string): string {
   const explicit = env.MEM0_API_KEY?.trim();
   if (explicit) return explicit;
 
+  const resolvedHome = homeDir || env.HOME || env.USERPROFILE || homedir();
+
   for (const profile of PROFILE_FILES) {
     try {
-      for (const line of readFileSync(join(homeDir, profile), "utf8").split(/\r?\n/)) {
+      for (const line of readFileSync(join(resolvedHome, profile), "utf8").split(/\r?\n/)) {
         const key = parseApiKeyLine(line);
         if (key) return key;
       }

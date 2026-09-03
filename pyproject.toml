@@ -142,6 +142,7 @@ dependencies = [
   "pydantic[email]==2.10.4",
   "python-dotenv==1.2.2",
   "python-jose[cryptography]>=3.3,<4.0",
+  "pytest>=8.2.2",
   "slowapi>=0.1.9,<1.0",
   "uvicorn==0.34.0",
 ]
