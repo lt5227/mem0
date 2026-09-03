@@ -221,6 +221,7 @@ Two runtime differences are handled by the plugin and worth knowing about:
 
 - ZCode has no `PreCompact` event, so compaction is captured on `SessionStart` with source `compact` — just after the compaction instead of just before it.
 - On a clean exit ZCode reads a hook only through a JSON envelope on stdout and discards plain text, so lifecycle hooks route through `scripts/zcode_hook.sh`, which wraps their output.
+- ZCode also discovers the retained Claude-compatible `hooks/hooks.json`. Those legacy entries detect `ZCODE_PLUGIN_ROOT` and exit immediately, leaving `hooks/zcode-hooks.json` as the only active lifecycle implementation.
 
 ### Antigravity (Google)
 

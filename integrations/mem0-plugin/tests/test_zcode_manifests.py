@@ -22,6 +22,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(PLUGIN_DIR))
 
 MANIFEST = os.path.join(PLUGIN_DIR, ".zcode-plugin", "plugin.json")
 HOOKS = os.path.join(PLUGIN_DIR, "hooks", "zcode-hooks.json")
+LEGACY_CLAUDE_HOOKS = os.path.join(PLUGIN_DIR, "hooks", "hooks.json")
 WRAPPER = os.path.join(PLUGIN_DIR, "scripts", "zcode_hook.sh")
 # ZCode resolves a directory marketplace with the candidate list
 # [".claude-plugin/marketplace.json", "marketplace.json"] -- a
@@ -123,6 +124,41 @@ def test_hook_templates_use_only_expandable_variables():
         for var in re.findall(r"\$\{([A-Z_]+)\}", command):
             assert var in HOOK_TEMPLATE_VARS, f"{event}: ${{{var}}} is not expanded by ZCode"
             assert var not in HOOK_TEMPLATE_FORBIDDEN, f"{event}: ${{{var}}} raises inside a hook"
+
+
+def test_legacy_claude_hooks_are_noops_when_discovered_by_zcode(tmp_path):
+    """ZCode also discovers Claude-compatible hooks/hooks.json.
+
+    The dedicated ZCode manifest already registers hooks/zcode-hooks.json, so
+    every legacy Claude hook must exit successfully before invoking its target
+    whenever ZCODE_PLUGIN_ROOT is present.
+    """
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "ZCODE_PLUGIN_ROOT": PLUGIN_DIR,
+        "CLAUDE_PLUGIN_ROOT": str(tmp_path / "must-not-be-invoked"),
+    }
+    commands = [
+        hook["command"]
+        for entries in _load(LEGACY_CLAUDE_HOOKS)["hooks"].values()
+        for entry in entries
+        for hook in entry["hooks"]
+    ]
+    assert commands
+    for command in commands:
+        result = subprocess.run(
+            ["bash", "-c", command],
+            cwd=tmp_path,
+            env=env,
+            input="{}",
+            capture_output=True,
+            text=True,
+            timeout=1,
+        )
+        assert result.returncode == 0, command
+        assert not result.stdout
+        assert not result.stderr
 
 
 def test_wrapped_hooks_target_real_scripts_with_their_own_event():

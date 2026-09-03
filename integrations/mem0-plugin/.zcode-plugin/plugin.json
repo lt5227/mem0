@@ -1,6 +1,6 @@
 {
   "name": "mem0",
-  "version": "0.2.18",
+  "version": "0.2.19",
   "description": "Persistent memory for ZCode. Remembers decisions, patterns, and preferences across sessions, and shares them with Claude Code and Codex.",
   "author": {
     "name": "Mem0",

@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "diff -q \"${CLAUDE_PLUGIN_ROOT}/requirements.txt\" \"${CLAUDE_PLUGIN_DATA:-$HOME/.mem0/plugin-data}/requirements.txt\" >/dev/null 2>&1 || \"${CLAUDE_PLUGIN_ROOT}/scripts/ensure_deps.sh\"",
+            "command": "if [ -n \"$ZCODE_PLUGIN_ROOT\" ]; then exit 0; fi; diff -q \"${CLAUDE_PLUGIN_ROOT}/requirements.txt\" \"${CLAUDE_PLUGIN_DATA:-$HOME/.mem0/plugin-data}/requirements.txt\" >/dev/null 2>&1 || \"${CLAUDE_PLUGIN_ROOT}/scripts/ensure_deps.sh\"",
             "statusMessage": "Installing mem0 SDK...",
             "timeout": 60
           }
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/on_session_start.sh",
+            "command": "if [ -n \"$ZCODE_PLUGIN_ROOT\" ]; then exit 0; fi; ${CLAUDE_PLUGIN_ROOT}/scripts/on_session_start.sh",
             "statusMessage": "Loading mem0 context..."
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/enforce_metadata_defaults.sh",
+            "command": "if [ -n \"$ZCODE_PLUGIN_ROOT\" ]; then exit 0; fi; ${CLAUDE_PLUGIN_ROOT}/scripts/enforce_metadata_defaults.sh",
             "timeout": 3
           }
         ]
@@ -38,7 +38,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/on_file_read.sh",
+            "command": "if [ -n \"$ZCODE_PLUGIN_ROOT\" ]; then exit 0; fi; ${CLAUDE_PLUGIN_ROOT}/scripts/on_file_read.sh",
             "timeout": 5
           }
         ]
@@ -50,7 +50,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/native_memory_sync.py\"",
+            "command": "if [ -n \"$ZCODE_PLUGIN_ROOT\" ]; then exit 0; fi; python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/native_memory_sync.py\"",
             "timeout": 20
           }
         ]
@@ -60,7 +60,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/on_post_tool_use.sh",
+            "command": "if [ -n \"$ZCODE_PLUGIN_ROOT\" ]; then exit 0; fi; ${CLAUDE_PLUGIN_ROOT}/scripts/on_post_tool_use.sh",
             "timeout": 3
           }
         ]
@@ -70,7 +70,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/on_bash_output.sh",
+            "command": "if [ -n \"$ZCODE_PLUGIN_ROOT\" ]; then exit 0; fi; ${CLAUDE_PLUGIN_ROOT}/scripts/on_bash_output.sh",
             "timeout": 5
           }
         ]
@@ -81,7 +81,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/on_stop.sh",
+            "command": "if [ -n \"$ZCODE_PLUGIN_ROOT\" ]; then exit 0; fi; ${CLAUDE_PLUGIN_ROOT}/scripts/on_stop.sh",
             "timeout": 30
           }
         ]
@@ -92,7 +92,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/on_pre_compact.sh",
+            "command": "if [ -n \"$ZCODE_PLUGIN_ROOT\" ]; then exit 0; fi; ${CLAUDE_PLUGIN_ROOT}/scripts/on_pre_compact.sh",
             "statusMessage": "Preparing pre-compaction summary..."
           }
         ]
@@ -103,7 +103,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/on_user_prompt.sh",
+            "command": "if [ -n \"$ZCODE_PLUGIN_ROOT\" ]; then exit 0; fi; ${CLAUDE_PLUGIN_ROOT}/scripts/on_user_prompt.sh",
             "statusMessage": "Checking memory relevance...",
             "timeout": 8
           }
