@@ -1,11 +1,18 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { formatDistanceToNow } from "date-fns";
+import { format, formatDistanceToNow } from "date-fns";
 import { RefreshCw, Search, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Card } from "@/components/ui/card";
 import { DataTable } from "@/components/shared/data-table";
 import { PageHeading } from "@/components/shared/page-heading";
@@ -30,6 +37,20 @@ const MEMORY_FETCH_LIMIT = 1000;
 export default function MemoriesPage() {
   const [userId, setUserId] = useState("");
   const [search, setSearch] = useState("");
+  const [sort, setSort] = useState("created-desc");
+  const [createdFrom, setCreatedFrom] = useState("");
+  const [createdTo, setCreatedTo] = useState("");
+  const invalidRange = Boolean(
+    createdFrom &&
+    createdTo &&
+    new Date(createdFrom).getTime() > new Date(createdTo).getTime(),
+  );
+  const clearFilters = () => {
+    setSearch("");
+    setCreatedFrom("");
+    setCreatedTo("");
+    setPage(0);
+  };
   const [selectedMemory, setSelectedMemory] = useState<Memory | null>(null);
   const [memoryToDelete, setMemoryToDelete] = useState<Memory | null>(null);
   const [page, setPage] = useState(0);
@@ -53,13 +74,49 @@ export default function MemoriesPage() {
 
   const filteredMemories = useMemo(() => {
     const query = search.trim().toLowerCase();
-    if (!query) return memories;
-    return memories.filter((memory) =>
-      [memory.memory, memory.user_id, memory.agent_id, memory.run_id]
-        .filter(Boolean)
-        .some((field) => String(field).toLowerCase().includes(query)),
-    );
-  }, [memories, search]);
+    const from = createdFrom ? new Date(createdFrom).getTime() : null;
+    // Include the entire selected ending second, including fractional timestamps.
+    const to = createdTo ? new Date(createdTo).getTime() + 999 : null;
+    if (invalidRange) return [];
+    const filtered = memories.filter((memory) => {
+      const matchesQuery =
+        !query ||
+        [memory.memory, memory.user_id, memory.agent_id, memory.run_id]
+          .filter(Boolean)
+          .some((field) => String(field).toLowerCase().includes(query));
+      const created = memory.created_at
+        ? new Date(memory.created_at).getTime()
+        : NaN;
+      return (
+        matchesQuery &&
+        ((from === null && to === null) ||
+          (Number.isFinite(created) &&
+            (from === null || created >= from) &&
+            (to === null || created <= to)))
+      );
+    });
+    const direction = sort.endsWith("asc") ? 1 : -1;
+    return filtered.sort((a, b) => {
+      if (sort.startsWith("agent")) {
+        if (!a.agent_id || !b.agent_id)
+          return a.agent_id ? -1 : b.agent_id ? 1 : a.id.localeCompare(b.id);
+        return (
+          direction * a.agent_id.localeCompare(b.agent_id) ||
+          a.id.localeCompare(b.id)
+        );
+      }
+      const left = a.created_at ? new Date(a.created_at).getTime() : NaN;
+      const right = b.created_at ? new Date(b.created_at).getTime() : NaN;
+      if (!Number.isFinite(left) || !Number.isFinite(right)) {
+        return Number.isFinite(left)
+          ? -1
+          : Number.isFinite(right)
+            ? 1
+            : a.id.localeCompare(b.id);
+      }
+      return direction * (left - right) || a.id.localeCompare(b.id);
+    });
+  }, [memories, search, sort, createdFrom, createdTo, invalidRange]);
 
   const totalPages = Math.ceil(filteredMemories.length / PAGE_SIZE);
   const paginatedMemories = filteredMemories.slice(
@@ -163,6 +220,24 @@ export default function MemoriesPage() {
       },
     },
     {
+      key: "created_at" as keyof Memory,
+      label: "Created time (local)",
+      width: 200,
+      render: (value: string | undefined) => {
+        const date = value ? new Date(value) : null;
+        if (!date || Number.isNaN(date.getTime())) return "--";
+        const text = format(date, "yyyy-MM-dd HH:mm:ss");
+        return (
+          <span
+            className="whitespace-nowrap text-sm text-onSurface-default-secondary"
+            title={text}
+          >
+            {text}
+          </span>
+        );
+      },
+    },
+    {
       key: "id" as keyof Memory,
       label: "",
       width: 60,
@@ -251,8 +326,100 @@ export default function MemoriesPage() {
         )}
       </div>
 
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="space-y-1">
+          <label
+            htmlFor="memory-sort"
+            className="text-sm text-onSurface-default-secondary"
+          >
+            Sort by
+          </label>
+          <Select
+            value={sort}
+            onValueChange={(value) => {
+              setSort(value);
+              setPage(0);
+            }}
+          >
+            <SelectTrigger id="memory-sort" className="w-60">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="created-desc">
+                Created: newest first
+              </SelectItem>
+              <SelectItem value="created-asc">Created: oldest first</SelectItem>
+              <SelectItem value="agent-asc">Agent: A–Z</SelectItem>
+              <SelectItem value="agent-desc">Agent: Z–A</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="space-y-1">
+          <label
+            htmlFor="created-from"
+            className="text-sm text-onSurface-default-secondary"
+          >
+            Created from (local)
+          </label>
+          <Input
+            id="created-from"
+            type="datetime-local"
+            step="1"
+            value={createdFrom}
+            max={createdTo || undefined}
+            aria-invalid={invalidRange}
+            aria-describedby={invalidRange ? "created-range-error" : undefined}
+            onChange={(e) => {
+              setCreatedFrom(e.target.value);
+              setPage(0);
+            }}
+            className="w-64"
+          />
+        </div>
+        <div className="space-y-1">
+          <label
+            htmlFor="created-to"
+            className="text-sm text-onSurface-default-secondary"
+          >
+            Created to (local)
+          </label>
+          <Input
+            id="created-to"
+            type="datetime-local"
+            step="1"
+            value={createdTo}
+            min={createdFrom || undefined}
+            aria-invalid={invalidRange}
+            aria-describedby={invalidRange ? "created-range-error" : undefined}
+            onChange={(e) => {
+              setCreatedTo(e.target.value);
+              setPage(0);
+            }}
+            className="w-64"
+          />
+        </div>
+        {(search || createdFrom || createdTo) && (
+          <Button variant="outline" onClick={clearFilters}>
+            Clear search &amp; dates
+          </Button>
+        )}
+      </div>
+      {invalidRange && (
+        <p
+          id="created-range-error"
+          role="alert"
+          className="text-sm text-onSurface-danger-primary"
+        >
+          Start time must be before or equal to end time.
+        </p>
+      )}
+      <p className="text-xs text-onSurface-default-tertiary">
+        Search, sorting and date filters apply to the loaded memories (up to
+        1,000). Times use your browser’s local timezone.
+      </p>
+
       {isLoading ? (
-        <TableSkeleton rows={5} columns={6} />
+        <TableSkeleton rows={5} columns={7} />
       ) : memories.length === 0 ? (
         <EmptyState
           title="No memories yet"
@@ -276,26 +443,28 @@ export default function MemoriesPage() {
       ) : filteredMemories.length === 0 ? (
         <EmptyState
           title="No matching memories"
-          description="No memory on this server matches your search. Try a different term."
+          description="No loaded memories match your search and date range. Try different filters."
         >
-          <Button variant="outline" size="sm" onClick={() => setSearch("")}>
-            Clear search
+          <Button variant="outline" size="sm" onClick={clearFilters}>
+            Clear search &amp; dates
           </Button>
         </EmptyState>
       ) : (
         <>
-          <Card className="border-memBorder-primary overflow-hidden">
-            <DataTable
-              data={paginatedMemories}
-              columns={columns}
-              getRowKey={(row) => row.id}
-              onRowClick={(row) => setSelectedMemory(row)}
-              getRowClassName={(row) =>
-                selectedMemory?.id === row.id
-                  ? "bg-surface-default-tertiary"
-                  : undefined
-              }
-            />
+          <Card className="border-memBorder-primary overflow-x-auto">
+            <div className="min-w-[1100px]">
+              <DataTable
+                data={paginatedMemories}
+                columns={columns}
+                getRowKey={(row) => row.id}
+                onRowClick={(row) => setSelectedMemory(row)}
+                getRowClassName={(row) =>
+                  selectedMemory?.id === row.id
+                    ? "bg-surface-default-tertiary"
+                    : undefined
+                }
+              />
+            </div>
           </Card>
           {totalPages > 1 && (
             <div className="flex items-center justify-between text-sm text-onSurface-default-tertiary">
