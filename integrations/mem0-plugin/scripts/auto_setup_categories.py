@@ -37,7 +37,11 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _backend import is_self_hosted  # noqa: E402
 from _identity import resolve_api_key  # noqa: E402
-from setup_coding_categories import CODING_CATEGORIES, _add_plugin_venv_to_path, _categories_match  # noqa: E402
+from setup_coding_categories import (  # noqa: E402
+    CODING_CATEGORIES,
+    _add_plugin_venv_to_path,
+    _categories_match,
+)
 
 log = logging.getLogger("mem0-auto-categories")
 log.setLevel(logging.DEBUG)

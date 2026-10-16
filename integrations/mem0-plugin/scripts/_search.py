@@ -11,7 +11,14 @@ import os
 import sys
 import urllib.request
 
-from _backend import adapt_search_payload, auth_headers, endpoint, is_configured, is_self_hosted, normalize_response
+from _backend import (
+    adapt_search_payload,
+    auth_headers,
+    endpoint,
+    is_configured,
+    is_self_hosted,
+    normalize_response,
+)
 
 SEARCH_TIMEOUT = 5
 

@@ -14,11 +14,10 @@ from __future__ import annotations
 import json
 import os
 import sys
-import urllib.request
 import urllib.parse
+import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _formatting import TYPE_ICONS, format_age
 from _backend import (
     auth_headers,
     endpoint,
@@ -27,6 +26,7 @@ from _backend import (
     is_self_hosted,
     normalize_response,
 )
+from _formatting import TYPE_ICONS, format_age
 from _identity import resolve_api_key, resolve_user_id
 from _project import resolve_project_id
 
