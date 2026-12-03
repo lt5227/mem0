@@ -1,0 +1,13 @@
+{
+  "id": "mem0",
+  "version": "0.3.3+local.3",
+  "homepage": "https://docs.mem0.ai",
+  "native": {
+    "pluginRoot": "${ZCODE_PLUGIN_ROOT}",
+    "files": {
+      ".zcode-plugin/plugin.json": ".zcode-plugin/plugin.json",
+      "hooks/hooks.json": "hooks/hooks.json",
+      "adapters/zcode/hook.py": "adapters/zcode/hook.py"
+    }
+  }
+}

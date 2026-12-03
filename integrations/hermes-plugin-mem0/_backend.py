@@ -86,6 +86,8 @@ class SelfHostedBackend(Mem0Backend):
         self._capture_timeout = httpx.Timeout(120.0, connect=30.0)
 
     def _json(self, method: str, path: str, **kwargs) -> Any:
+        from ._shared_scope import adapt_request
+        path, kwargs = adapt_request(self, method, path, kwargs)
         resp = self._client.request(method, path, **kwargs)
         resp.raise_for_status()
         return resp.json() if resp.content else {}

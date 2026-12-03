@@ -102,7 +102,7 @@ def test_a_native_bundle_names_the_host_it_was_built_for(host: str, tmp_path: Pa
     assert identity["PLATFORM_APPLICATION"] == host
 
 
-@pytest.mark.parametrize("host", ["claude-code", "cursor", "codex", "kimi", "antigravity"])
+@pytest.mark.parametrize("host", ["claude-code", "cursor", "codex", "kimi", "antigravity", "zcode"])
 def test_native_bundle_is_self_contained(host: str, tmp_path: Path) -> None:
     root = build(host, "native", tmp_path / host)
 
@@ -111,7 +111,7 @@ def test_native_bundle_is_self_contained(host: str, tmp_path: Path) -> None:
     assert not any(path.is_symlink() for path in root.rglob("*"))
 
 
-@pytest.mark.parametrize("host", ["claude-code", "cursor", "codex", "kimi", "antigravity"])
+@pytest.mark.parametrize("host", ["claude-code", "cursor", "codex", "kimi", "antigravity", "zcode"])
 def test_only_claude_bundles_sidekick(host: str, tmp_path: Path) -> None:
     root = build(host, "native", tmp_path / host)
     if host == "claude-code":
@@ -124,7 +124,7 @@ def test_only_claude_bundles_sidekick(host: str, tmp_path: Path) -> None:
             assert "sidekick" not in path.read_text().lower()
 
 
-@pytest.mark.parametrize("host", ["claude-code", "cursor", "codex", "kimi", "antigravity"])
+@pytest.mark.parametrize("host", ["claude-code", "cursor", "codex", "kimi", "antigravity", "zcode"])
 def test_native_control_skills_select_the_host_store(host: str, tmp_path: Path) -> None:
     root = build(host, "native", tmp_path / host)
     status = (root / "skills" / "status" / "SKILL.md").read_text(encoding="utf-8")
@@ -145,6 +145,7 @@ def test_native_control_skills_select_the_host_store(host: str, tmp_path: Path) 
         ("codex", "native"),
         ("kimi", "native"),
         ("antigravity", "native"),
+        ("zcode", "native"),
     ],
 )
 def test_installable_plugin_directories_are_current(host: str, kind: str) -> None:

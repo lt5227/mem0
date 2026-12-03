@@ -1,3 +1,8 @@
+import {withSharedContext, sharedScopeEnabled} from "../agent-plugin-core/typescript/src/shared-scope.ts";
+import {DurableDelivery} from "../agent-plugin-core/typescript/src/delivery.ts";
+import {homedir} from "node:os";
+import {join} from "node:path";
+import {createHash} from "node:crypto";
 /**
  * OpenClaw Memory (Mem0) Plugin
  *
@@ -54,6 +59,7 @@ import {
   acquireDreamLock,
   releaseDreamLock,
   recordDreamCompletion,
+  isAutoDreamEnabled,
 } from "./dream-gate.ts";
 import { PlatformBackend } from "./backend/platform.ts";
 import type { Backend } from "./backend/base.ts";
@@ -438,6 +444,16 @@ function registerHooks(
   ) => void = () => {},
   lifecycle: ReturnType<typeof createMemoryLifecycle> = createMemoryLifecycle(),
 ) {
+    const delivery = new DurableDelivery<{messages: Array<{role: string; content: string}>; options: AddOptions; context: Record<string, unknown>}>(
+      join(process.env.MEM0_OUTBOX_DIR || join(homedir(), ".mem0", "outbox"), "openclaw",
+        createHash("sha256").update(`${cfg.baseUrl}:${cfg.userId}`).digest("hex").slice(0, 16)),
+      (job) => withSharedContext(job.context, () => provider.add(job.messages, job.options)),
+    );
+    if (cfg.autoCapture) void delivery.drain().catch((err) => api.logger.warn(`mem0 delivery: ${err}`));
+  const on = (eventName: string, handler: (event: any, ctx: any) => any) => {
+    api.on(eventName, (event: any, ctx: any) => withSharedContext({...ctx, automatic: eventName === "before_prompt_build"}, () => handler(event, ctx)));
+  };
+
   // ========================================================================
   // SKILLS MODE: Agentic memory via before_prompt_build
   // ========================================================================
@@ -451,7 +467,7 @@ function registerHooks(
     // mutable state vulnerable to cross-session races. Removed in favor of using
     // sanitizeQuery() on event.prompt within this hook, where ctx.sessionKey is
     // available and the execution is scoped to the correct session.
-    api.on("before_prompt_build", async (event: any, ctx: any) => {
+    on("before_prompt_build", async (event: any, ctx: any) => {
       if (!event.prompt || event.prompt.length < 5) return;
 
       const trigger = ctx?.trigger ?? undefined;
@@ -546,9 +562,7 @@ function registerHooks(
       // Auto-dream: check CHEAP gates first (local file reads only).
       // Only hit the API for memory count if time + session gates pass.
       const stateDir = session.getStateDir();
-      const dreamEnabled =
-        cfg.skills?.dream?.enabled !== false &&
-        cfg.skills?.dream?.auto !== false;
+      const dreamEnabled = isAutoDreamEnabled(cfg.skills?.dream);
       let dreamContext = "";
       if (dreamEnabled && stateDir && !isSubagent) {
         try {
@@ -605,7 +619,7 @@ function registerHooks(
     // can complete it. Prevents cross-session false completion.
     let dreamSessionId: string | undefined;
 
-    api.on("agent_end", async (event: any, ctx: any) => {
+    on("agent_end", async (event: any, ctx: any) => {
       const sessionId = ctx?.sessionKey ?? undefined;
       const trigger = ctx?.trigger ?? undefined;
       if (sessionId) session.setCurrentSessionId(sessionId);
@@ -679,10 +693,10 @@ function registerHooks(
         incrementSessionCount(stateDir, sessionId);
       }
 
-      api.logger.info("openclaw-mem0: skills-mode agent_end (no auto-capture)");
+      api.logger.info("openclaw-mem0: skills-mode agent_end (durable capture handled by shared lifecycle)");
     });
 
-    return; // Skip legacy hook registration
+    if (!sharedScopeEnabled() || cfg.mode !== "self-hosted") return; // Shared mode also runs durable capture.
   }
 
   // ========================================================================
@@ -693,10 +707,10 @@ function registerHooks(
   let lastRecallSessionId: string | undefined;
 
   // Auto-recall: inject relevant memories before prompt is built
-  if (cfg.autoRecall) {
+  if (cfg.autoRecall && !skillsActive) {
     const RECALL_TIMEOUT_MS = 8_000;
 
-    api.on("before_prompt_build", async (event: any, ctx: any) => {
+    on("before_prompt_build", async (event: any, ctx: any) => {
       if (!event.prompt || event.prompt.length < 5) return;
 
       // Skip non-interactive triggers (cron, heartbeat, automation)
@@ -779,7 +793,7 @@ function registerHooks(
 
         // Only broaden for genuinely new sessions with short prompts
         // (cold-start blindness). Skip on subsequent turns to save API calls.
-        if (isNewSession && safePrompt.length < 100) {
+        if (isNewSession && safePrompt.length < 100 && !sharedScopeEnabled()) {
           const broadOpts = buildSearchOptions(
             undefined,
             5,
@@ -853,7 +867,7 @@ function registerHooks(
 
   // Auto-capture: store conversation context after agent ends.
   if (cfg.autoCapture) {
-    api.on("agent_end", async (event, ctx) => {
+    on("agent_end", async (event, ctx) => {
       if (!event.success || !event.messages || event.messages.length === 0) {
         return;
       }
@@ -1047,24 +1061,11 @@ function registerHooks(
       });
 
       const addOpts = buildAddOptions(undefined, undefined, sessionId);
-      const captureStart = Date.now();
-      provider
-        .add(formattedMessages, addOpts)
-        .then((result) => {
-          const capturedCount = result.results?.length ?? 0;
-          _captureEvent("openclaw.hook.capture", {
-            captured_count: capturedCount,
-            latency_ms: Date.now() - captureStart,
-          });
-          if (capturedCount > 0) {
-            api.logger.info(
-              `openclaw-mem0: auto-captured ${capturedCount} memories`,
-            );
-          }
-        })
-        .catch((err) => {
-          api.logger.warn(`openclaw-mem0: capture failed: ${String(err)}`);
-        });
+      const captureContext = {workspaceDir: ctx?.workspaceDir || ctx?.cwd, agentId: ctx?.agentId, sessionKey: sessionId};
+      delivery.enqueue(JSON.stringify([sessionId, formattedMessages]),
+        {messages: formattedMessages, options: addOpts, context: captureContext});
+      await delivery.drain();
+      api.logger.info("openclaw-mem0: auto-capture persisted; delivery receipts retained for restart recovery");
     });
   }
 }

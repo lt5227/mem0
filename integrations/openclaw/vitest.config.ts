@@ -6,6 +6,8 @@ export default defineConfig({
     __OPENCLAW_PLUGIN_VERSION__: JSON.stringify(pkg.version),
   },
   test: {
+    // Compatibility tests must not inherit the operator's active local policy.
+    env: { MEM0_SCOPE_POLICY: "legacy" },
     alias: {
       // OpenClaw SDK modules are resolved from the gateway at runtime.
       // During unit tests we provide lightweight stubs.

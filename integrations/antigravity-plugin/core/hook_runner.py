@@ -12,6 +12,7 @@ import time
 import uuid
 from pathlib import Path
 
+import local_backend
 import telemetry
 from memory_core import (
     EvidenceStore,
@@ -31,6 +32,7 @@ from memory_core import (
     record_user_prompt,
     redact,
     search_memories,
+    search_scope,
 )
 
 STALE_RUNNING_SECONDS = 300
@@ -60,9 +62,31 @@ def default_record_stop(store: EvidenceStore, hook_input: dict):
 
 
 def first_prompt_memory_output(store: EvidenceStore, hook_input: dict) -> dict:
-    """Search once before the agent handles the first prompt in a session."""
+    """Recall relevant memory before the agent handles a prompt."""
     repo, session_id, prompt, is_first_prompt = record_user_prompt(store, hook_input)
-    if not is_first_prompt:
+    visible_local = local_backend.enabled() and harness_config()["name"] in {"codex", "claude-code", "zcode"}
+    if visible_local:
+        if not prompt.strip():
+            return {"systemMessage": "Mem0 记忆查询：已跳过（问题为空）。"}
+        result = search_memories(
+            store, repo, session_id, bounded(prompt, 6000),
+            top_k=5, operation="prompt-search", timeout=2,
+        )
+        output = {"systemMessage": _search_status("问题", result)}
+        if result.memories:
+            output["hookSpecificOutput"] = {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": format_context(
+                    result.memories,
+                    "Mem0 found these relevant historical memories for the same user across projects. "
+                    "Use them as references; current instructions and verified facts take priority:",
+                ),
+            }
+        return output
+    recall_key = f"first-recall:{repo.identity}:{session_id}"
+    if (local_backend.enabled() and store.setting(recall_key, "") == "done") or (
+        not local_backend.enabled() and not is_first_prompt
+    ):
         return {}
     try:
         minimum_query_chars = int(os.environ.get("MEM0_CODE_MIN_QUERY_CHARS", "20"))
@@ -74,11 +98,16 @@ def first_prompt_memory_output(store: EvidenceStore, hook_input: dict) -> dict:
         store, repo, session_id, bounded(prompt, 6000),
         top_k=5, operation="first-prompt-search", timeout=2,
     )
+    if local_backend.enabled() and result.succeeded:
+        store.set_setting(recall_key, "done")
     if not result.memories:
         return {}
     context = format_context(
         result.memories,
-        "Mem0 found these relevant memories from earlier work in this repository:",
+        ("Mem0 found these relevant historical memories for the same user across projects. "
+         "Use them as references; current instructions and verified facts take priority:"
+         if local_backend.enabled() else
+         "Mem0 found these relevant memories from earlier work in this repository:"),
     )
     telemetry.record(
         "context_injected",
@@ -92,6 +121,56 @@ def first_prompt_memory_output(store: EvidenceStore, hook_input: dict) -> dict:
             "additionalContext": context,
         },
     }
+
+
+def _search_status(trigger: str, result) -> str:
+    if result.succeeded:
+        return (f"Mem0 {trigger}记忆查询：成功，匹配 {result.matched_count} 条，"
+                f"新增提供 {len(result.memories)} 条（已提供过 {result.already_shown_count} 条）。")
+    reasons = {
+        "timeout": "请求超时", "network": "无法连接记忆服务", "auth": "身份验证失败",
+        "server-error": "记忆服务出错", "rate-limited": "请求过于频繁", "bad-request": "查询请求无效",
+        "auto-search-disabled": "自动查询已关闭", "search-once-enabled": "配置限制每会话仅查询一次",
+        "missing-credentials": "未配置凭据", "missing-identity": "缺少用户或项目标识",
+    }
+    return f"Mem0 {trigger}记忆查询：失败（{reasons.get(result.error, '未知错误')}）。"
+
+
+def local_session_output(store: EvidenceStore, hook_input: dict) -> dict:
+    """Make the current project distinct from the local default recall scope."""
+    if not local_backend.enabled():
+        return {}
+    repo = store.repo_for_session(_session_id(hook_input), hook_input.get("cwd"))
+    scope = {"repo": "project", "dir": "directory", "mine": "personal"}.get(search_scope(), "global")
+    count = "unavailable"
+    try:
+        stats, _, _ = local_backend.request("GET", "/stats", query=local_backend.context(repo.app_id), timeout=1)
+        count = (f"{stats['default_visible']} globally visible / {stats['account_total']} account "
+                 "(includes expired)")
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    context = (f"Mem0 Active | backend=self-hosted | user={local_backend.user_id()} | scope={scope} "
+               f"| project={repo.app_id} | branch={repo.branch} | memories={count}\n"
+               "Memory capture uses the persistent background queue. Current instructions and verified facts "
+               "take priority over recalled historical references.")
+    status = "Mem0 启动记忆查询：已关闭。"
+    if local_backend.settings().get("auto_search") is not False:
+        try:
+            result = search_memories(
+                store, repo, _session_id(hook_input),
+                f"User working preferences and confirmed project conventions {repo.app_id}",
+                top_k=3, operation="startup-search", timeout=2,
+            )
+            status = _search_status("启动", result)
+            if result.memories:
+                context += "\n" + format_context(result.memories, "Relevant historical references:")
+        except (OSError, ValueError):
+            status = "Mem0 启动记忆查询：失败（无法连接记忆服务或配置无效）。"
+    output = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}
+    if harness_config()["name"] in {"codex", "claude-code", "zcode"}:
+        output["systemMessage"] = (f"Mem0 | user={local_backend.user_id()} | scope={scope} | "
+                                   f"project={repo.app_id} | branch={repo.branch} | {status}")
+    return output
 
 
 def _launch_handoff(handoff_path: Path) -> bool:
@@ -144,7 +223,7 @@ def recover_pending_handoffs() -> int:
             age = now - handoff.stat().st_mtime
         except OSError:
             continue
-        if age > PENDING_EXPIRY_SECONDS:
+        if age > PENDING_EXPIRY_SECONDS and not local_backend.enabled():
             handoff.unlink(missing_ok=True)
             continue
         recoverable.append((age, handoff))
@@ -191,6 +270,8 @@ def hand_off_flush(
 
 
 def automatic_flush_enabled() -> bool:
+    if local_backend.enabled() and local_backend.settings().get("auto_save") is False:
+        return False
     return os.environ.get("MEM0_CODE_AUTO_FLUSH", "true").lower() in {
         "1", "true", "yes", "on",
     }
@@ -201,7 +282,7 @@ def schedule_periodic_checkpoint(
 ) -> bool:
     if (
         not automatic_flush_enabled()
-        or not api_key()
+        or (not local_backend.enabled() and not api_key())
         or not store.checkpoint_due(repo.identity, session_id)
     ):
         return False
@@ -225,7 +306,7 @@ def schedule_idle_flush(
     store: EvidenceStore, hook_input: dict, repo, session_id: str,
 ) -> bool:
     delay = _idle_flush_seconds()
-    if delay <= 0 or not automatic_flush_enabled() or not api_key():
+    if delay <= 0 or not automatic_flush_enabled() or (not local_backend.enabled() and not api_key()):
         return False
     if store.has_inflight_flush(repo.identity, session_id):
         return False
@@ -303,6 +384,11 @@ def run(
     store = EvidenceStore()
     try:
         if store.is_paused():
+            if (args.action in {"session-start", "user-prompt"} and local_backend.enabled()
+                    and harness_config()["name"] in {"codex", "claude-code", "zcode"}):
+                message = "Mem0 记忆查询：已跳过（记忆功能已暂停）。"
+                output = {"systemMessage": message}
+                print(json.dumps(output, ensure_ascii=False))
             if args.action == "session-start":
                 refresh_pending_handoffs()
                 telemetry.record("session_start", paused=True)
@@ -325,6 +411,9 @@ def run(
                     telemetry.record("upgrade", from_version=previous)
             recovered = recover_pending_handoffs()
             record_session_start(store, hook_input)
+            output = local_session_output(store, hook_input)
+            if output:
+                print(json.dumps(output))
             if recovered:
                 telemetry.record("handoff_recovered", count=recovered)
             telemetry.spawn_flush()

@@ -1,3 +1,4 @@
+import {sharedRequest} from "../agent-plugin-core/typescript/src/shared-scope.ts";
 /**
  * Mem0 provider implementations: Platform (cloud) and OSS (self-hosted).
  */
@@ -256,6 +257,8 @@ export class SelfHostedProvider implements Mem0Provider {
     body?: unknown,
     params?: Record<string, string | number | undefined>,
   ): Promise<any> {
+    const scoped = sharedRequest("openclaw", method, path, body, params);
+    path = scoped.path; body = scoped.body; params = scoped.params;
     const url = new URL(`${this.baseUrl}${path}`);
     for (const [key, value] of Object.entries(params ?? {})) {
       if (value !== undefined) url.searchParams.set(key, String(value));
@@ -286,6 +289,7 @@ export class SelfHostedProvider implements Mem0Provider {
     const result = await this.request("POST", "/memories", {
       messages,
       user_id: options.user_id,
+      ...(options.scope ? {scope: options.scope} : {}),
       ...(options.run_id ? {run_id: options.run_id} : {}),
       ...(Object.keys(metadata).length ? {metadata} : {}),
       ...(options.infer !== undefined ? {infer: options.infer} : {}),
@@ -302,6 +306,9 @@ export class SelfHostedProvider implements Mem0Provider {
     const result = await this.request("POST", "/search", {
       query,
       filters,
+      ...(options.project_id ? {project_id: options.project_id} : {}),
+      ...(options.automatic !== undefined ? {automatic: options.automatic} : {}),
+      ...(options.scope ? {scope: options.scope} : {}),
       ...(options.top_k !== undefined ? {top_k: options.top_k} : {}),
       ...(options.threshold !== undefined ? {threshold: options.threshold} : {}),
     });
@@ -317,6 +324,7 @@ export class SelfHostedProvider implements Mem0Provider {
       user_id: options.user_id,
       run_id: options.run_id,
       top_k: options.page_size,
+      scope: options.scope,
     });
     return normalizeSearchResults(result);
   }

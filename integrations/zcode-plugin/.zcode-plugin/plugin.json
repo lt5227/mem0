@@ -1,0 +1,28 @@
+{
+  "name": "mem0",
+  "version": "0.3.3+local.3",
+  "description": "ZCode host adapter for the official Mem0 core with optional self-hosted HTTP transport.",
+  "author": {
+    "name": "Mem0"
+  },
+  "homepage": "https://docs.mem0.ai",
+  "repository": "https://github.com/mem0ai/mem0",
+  "license": "Apache-2.0",
+  "keywords": [
+    "memory",
+    "coding-agents",
+    "continual-learning",
+    "token-efficiency"
+  ],
+  "skills": "skills",
+  "mcpServers": {
+    "mem0": {
+      "type": "stdio",
+      "command": "python3",
+      "args": [
+        "${ZCODE_PLUGIN_ROOT}/core/mcp_server.py"
+      ],
+      "timeoutMs": 60000
+    }
+  }
+}

@@ -77,6 +77,11 @@ describe("loadSkill path traversal", () => {
 });
 
 describe("bundled skill runtime requirements", () => {
+  it("does not authorize deleting durable memories solely because of age", () => {
+    const dream = loadSkill("memory-dream");
+    expect(dream?.prompt).not.toContain("Project memories beyond the configured retention window");
+    expect(dream?.prompt).toContain("Never delete a durable memory solely because of its age");
+  });
   for (const skillName of ["memory-triage", "memory-dream"]) {
     it(`${skillName} delegates provider credentials to plugin configuration`, () => {
       const skill = loadSkill(skillName);

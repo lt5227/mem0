@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+import local_backend
 import telemetry
 
 DEFAULT_API_URL = "https://api.mem0.ai"
@@ -48,6 +49,7 @@ def configure_harness(
     _harness_env_prefix = env_prefix or f"MEM0_{name.upper().replace('-', '_')}"
     _harness_data_dir_name = data_dir_name or f"{name}-plugin"
     _harness_source_tag = source_tag or f"{name.replace('-', '_')}_plugin"
+    local_backend.configure(name, _harness_data_dir_name)
 
 
 def harness_config() -> dict[str, str]:
@@ -86,6 +88,17 @@ PERSONAL_MEMORY_INSTRUCTIONS = """Save concise facts about the user that will he
 Write in the third person about the user, not about the repository, the assistant, the session, or the task. Do not save repository facts, project decisions, commands, or what was built.
 
 Never save that the user has no preferences or that nothing was learned. If nothing was learned about the user, return no memories."""
+
+# OSS extracts into one explicitly chosen bucket; Platform's separate personal
+# and project extractors are not available over the self-hosted HTTP service.
+# Keep their eligibility rules without pretending to run two extractors.
+LOCAL_MEMORY_INSTRUCTIONS = """Extract concise durable knowledge useful for future coding work. Two kinds are allowed, and each kind's rules apply only to that kind:
+
+Repository knowledge: save established behavior, implementation locations when useful, accepted decisions, constraints and reasoning. A completed change should produce one resulting-behavior memory; independently useful exploration or accepted decisions may be separate. Use the main agent's final response for repository conclusions. Subagent responses are supporting evidence, not decisions. Describe the repository rather than the user or session.
+
+Personal preferences: save stable preferences for tools, package managers, languages, coding style, review and communication, or facts the user explicitly asked to remember about themselves. Describe the user in the third person. Repository facts belong to the repository kind above, not personal preferences.
+
+For both kinds, do not save proposals or recommendations unless accepted or completed. Do not save test results, documentation updates, release notes, temporary state, or that nothing was learned. If nothing useful was established, return no memories. Do not duplicate the same fact across kinds."""
 
 CODING_MEMORY_CATEGORIES = [
     {
@@ -227,7 +240,7 @@ def _scope_value(raw: str | None) -> str:
     return "" if _WILDCARD_SCOPE.match(value) else value
 
 
-SEARCH_SCOPES = ("repo", "dir", "mine")
+SEARCH_SCOPES = ("repo", "dir", "mine", "global")
 DEFAULT_SEARCH_SCOPE = "repo"
 
 def directory_app_id(repo: RepoContext) -> str:
@@ -250,6 +263,8 @@ def _shared_project_ids(repo: RepoContext) -> list[str]:
 
 def _search_filters(user: str, repo: RepoContext, scope: str) -> dict[str, Any]:
     """Build the scope filter: app_id scopes to the repo, then union shared and personal lanes."""
+    if scope == "global":
+        return {"user_id": user}
     app_scope = {"app_id": repo.app_id}
     mine = {"AND": [{"user_id": user}, app_scope]}
     if scope == "mine":
@@ -265,7 +280,7 @@ def search_scope() -> str:
     configured = (
         _plugin_option("search_scope", "MEM0_CODE_SEARCH_SCOPE") or ""
     ).strip().lower()
-    return configured if configured in SEARCH_SCOPES else DEFAULT_SEARCH_SCOPE
+    return configured if configured in SEARCH_SCOPES else ("global" if local_backend.enabled() else DEFAULT_SEARCH_SCOPE)
 
 
 def resolve_search_scope(scope: str | None) -> str:
@@ -350,6 +365,7 @@ class MemorySearchResult:
     matched_count: int
     already_shown_count: int
     memories: list[dict[str, Any]]
+    error: str = ""
 
 
 @functools.lru_cache(maxsize=64)
@@ -388,6 +404,10 @@ def api_key() -> str:
     ).strip()
     if configured:
         return configured
+    if local_backend.enabled():
+        local_key = local_backend.api_key()
+        if local_key:
+            return local_key
     try:
         return (data_dir() / "api-key").read_text(encoding="utf-8").strip()
     except OSError:
@@ -468,6 +488,8 @@ def _plugin_option(name: str, fallback: str = "") -> str:
 
 
 def user_id() -> str:
+    if local_backend.enabled():
+        return local_backend.user_id()
     return (
         _scope_value(_plugin_option("user_id", "MEM0_CODE_USER_ID"))
         or _scope_value(os.environ.get("MEM0_USER_ID"))
@@ -799,14 +821,18 @@ class EvidenceStore:
     ) -> tuple[str, list[dict[str, Any]]] | None:
         with self.conn:
             self.conn.execute("BEGIN IMMEDIATE")
+            terminal = ('semantic-succeeded', 'explicitly-stored') if local_backend.enabled() else (
+                'semantic-succeeded', 'explicitly-stored', 'gave-up'
+            )
+            placeholders = ','.join('?' for _ in terminal)
             existing = self.conn.execute(
-                """SELECT * FROM flushes
+                f"""SELECT * FROM flushes
                    WHERE repo_id = ? AND session_id = ?
-                     AND status NOT IN ('semantic-succeeded', 'explicitly-stored', 'gave-up')
+                     AND status NOT IN ({placeholders})
                    ORDER BY created_at LIMIT 1""",
-                (repo.identity, session_id),
+                (repo.identity, session_id, *terminal),
             ).fetchone()
-            if existing and int(existing["attempts"] or 0) >= MAX_FLUSH_ATTEMPTS:
+            if existing and not local_backend.enabled() and int(existing["attempts"] or 0) >= MAX_FLUSH_ATTEMPTS:
                 self.conn.execute(
                     "UPDATE flushes SET status = 'gave-up', updated_at = ? WHERE packet_id = ?",
                     (utc_now(), existing["packet_id"]),
@@ -1801,8 +1827,10 @@ def extraction_message_batches(
 # Platform surface attribution. Read from the generated per-host module so a new
 # entrypoint is correct without remembering to configure anything.
 try:  # pragma: no cover - absent only in the un-built shared source tree
+    from _harness_id import HARNESS_ID as _BUILT_HARNESS_ID
     from _harness_id import PLATFORM_APPLICATION as _PLATFORM_APPLICATION
     from _harness_id import PLATFORM_SOURCE as _PLATFORM_SOURCE
+    local_backend.configure(_BUILT_HARNESS_ID)
 except ImportError:
     _PLATFORM_SOURCE = "MEM0_PLUGIN"
     _PLATFORM_APPLICATION = ""
@@ -1962,8 +1990,10 @@ def _record_flush(
 def flush_session(
     store: EvidenceStore, hook_input: dict[str, Any], reason: str
 ) -> dict[str, Any]:
+    if local_backend.enabled() and local_backend.settings().get("auto_save") is False:
+        return {"status": "local-only", "reason": "auto-save-disabled"}
     key = api_key()
-    if not key:
+    if not key and not local_backend.enabled():
         telemetry.record("flush", reason=reason, status="local-only", success=False)
         return {"status": "local-only", "reason": "no-api-key"}
 
@@ -1994,6 +2024,7 @@ def flush_session(
         metadata["git_sha"] = repo.head_sha
     api_url = os.environ.get("MEM0_API_URL", DEFAULT_API_URL).rstrip("/")
     add_url = f"{api_url}/v3/memories/add/"
+    use_local = local_backend.enabled()
 
     write_user = _scope_value(user_id())
     write_project = _scope_value(repo.project_id)
@@ -2026,7 +2057,7 @@ def flush_session(
         existing_event = (
             "" if stored_events else str(existing_flush.get("semantic_event_id") or "")
         )
-        if existing_event:
+        if existing_event and not use_local:
             existing_status, existing_resp, existing_items = _wait_for_event(
                 api_url, key, existing_event
             )
@@ -2128,13 +2159,33 @@ def flush_session(
         for index, (body, messages) in enumerate(batches):
             if semantic_events[index]:
                 continue
-            semantic_response, request_chars, response_chars = _request_json(
-                add_url,
-                key,
-                {**body, "messages": messages},
-                15,
-            )
-            semantic_events[index] = _event_id(semantic_response)
+            if use_local:
+                local_body = {
+                    **local_backend.context(repo.app_id, session_id, scope="project"),
+                    "messages": messages,
+                    "infer": True,
+                    "prompt": LOCAL_MEMORY_INSTRUCTIONS,
+                    "metadata": {**body["metadata"], "capture_packet_id": packet_id,
+                                 "capture_batch": index, "type": "task_learning"},
+                }
+                touch_handoff_heartbeat()
+                try:
+                    semantic_response, request_chars, response_chars = local_backend.request(
+                        "POST", "/memories", local_body, timeout=120,
+                    )
+                finally:
+                    touch_handoff_heartbeat()
+                count = local_backend.acknowledged_count(semantic_response)
+                # This is a synchronous delivery receipt, never a Platform event.
+                semantic_events[index] = f"local:{packet_id}:{index}:{count}"
+            else:
+                semantic_response, request_chars, response_chars = _request_json(
+                    add_url,
+                    key,
+                    {**body, "messages": messages},
+                    15,
+                )
+                semantic_events[index] = _event_id(semantic_response)
             semantic_req += request_chars
             semantic_resp += response_chars
             store.update_flush(
@@ -2149,9 +2200,15 @@ def flush_session(
         semantic_items = 0
         failed_event = semantic_event
         for index, queued_event in enumerate(semantic_events):
-            status, response_chars, item_count = _wait_for_event(
-                api_url, key, queued_event
-            )
+            if use_local:
+                prefix = f"local:{packet_id}:{index}:"
+                if not queued_event.startswith(prefix):
+                    raise ValueError("Cannot resume a Platform extraction event with the self-hosted backend")
+                status, response_chars, item_count = "SUCCEEDED", 0, int(queued_event[len(prefix):])
+            else:
+                status, response_chars, item_count = _wait_for_event(
+                    api_url, key, queued_event
+                )
             event_resp += response_chars
             semantic_items += item_count
             if status != "SUCCEEDED":
@@ -2281,12 +2338,20 @@ def search_memories(
     category: str | None = None,
     scope: str | None = None,
     run_id: str | None = None,
+    project_id: str | None = None,
     operation: str = "search",
     timeout: float = 5,
 ) -> MemorySearchResult:
+    if project_id is not None:
+        if not local_backend.enabled():
+            raise ValueError("project_id is supported only by the self-hosted transport")
+        if (not isinstance(project_id, str) or not project_id.strip() or "*" in project_id
+                or len(project_id) > 512 or any(ord(char) < 32 for char in project_id)):
+            raise ValueError("project_id must be a non-empty, non-wildcard identifier")
+        project_id = project_id.strip()
     key = api_key()
-    if not key or not query.strip():
-        return MemorySearchResult(False, 0, 0, [])
+    if (not key and not local_backend.enabled()) or not query.strip():
+        return MemorySearchResult(False, 0, 0, [], "missing-credentials" if not key else "empty-query")
     search_once = os.environ.get(
         "MEM0_CODE_SEARCH_ONCE_PER_SESSION", "false"
     ).lower() in {
@@ -2296,12 +2361,15 @@ def search_memories(
         "on",
     }
     track_session = store is not None and bool(session_id)
+    if (local_backend.enabled() and track_session and operation != "mcp-search"
+            and local_backend.settings().get("auto_search") is False):
+        return MemorySearchResult(False, 0, 0, [], "auto-search-disabled")
     if (
         search_once
         and track_session
         and store.has_operation(repo.identity, session_id, "search")
     ):
-        return MemorySearchResult(False, 0, 0, [])
+        return MemorySearchResult(False, 0, 0, [], "search-once-enabled")
 
     result_limit = min(
         max(
@@ -2316,8 +2384,9 @@ def search_memories(
         raise ValueError(f"Unknown memory category: {category}")
     user, project = _scope_value(user_id()), _scope_value(repo.project_id)
     if not user or not project or not _scope_value(repo.app_id):
-        return MemorySearchResult(False, 0, 0, [])
-    filters = _search_filters(user, repo, resolve_search_scope(scope))
+        return MemorySearchResult(False, 0, 0, [], "missing-identity")
+    selected_scope = resolve_search_scope(scope)
+    filters = _search_filters(user, repo, selected_scope)
     if category:
         filters = {"AND": [filters, {"categories": {"contains": category}}]}
     if run_id:
@@ -2330,15 +2399,39 @@ def search_memories(
         "rerank": False,
         "latest_only": True,
     }
+    if selected_scope == "global":
+        payload.pop("app_id")
     url = (
         os.environ.get("MEM0_API_URL", DEFAULT_API_URL).rstrip("/")
         + "/v3/memories/search/"
     )
     started = time.perf_counter()
     try:
-        response, request_chars, response_chars = _request_json_with_network_retry(
-            url, key, payload, timeout
-        )
+        if local_backend.enabled():
+            local_filters: dict[str, Any] = {}
+            if category:
+                local_filters["categories"] = {"contains": category}
+            if selected_scope == "dir" and repo.directory and project_id is None:
+                local_filters["dirs"] = {"contains": repo.directory}
+            local_scope = {"global": "global", "repo": "project", "dir": "project", "mine": "personal"}[selected_scope]
+            if project_id is not None:
+                local_scope = "project"
+            local_payload = {
+                **local_backend.context(project_id or repo.app_id, session_id, scope=local_scope),
+                "query": query, "top_k": result_limit, "filters": local_filters,
+                "automatic": operation != "mcp-search" and track_session,
+            }
+            if run_id:
+                # The server resolves bare IDs across producer namespaces;
+                # binding this to the caller would break cross-agent recall.
+                local_payload["origin_session_id"] = run_id
+            response, request_chars, response_chars = local_backend.request(
+                "POST", "/search", local_payload, timeout=timeout,
+            )
+        else:
+            response, request_chars, response_chars = _request_json_with_network_retry(
+                url, key, payload, timeout
+            )
         memories = (
             response if isinstance(response, list) else response.get("results", [])
         )
@@ -2401,7 +2494,7 @@ def search_memories(
             has_category=bool(category),
             error_kind=telemetry.error_kind(exc),
         )
-        return MemorySearchResult(False, 0, 0, [])
+        return MemorySearchResult(False, 0, 0, [], telemetry.error_kind(exc))
 
 
 def format_context(
@@ -2571,7 +2664,7 @@ def forget_remote_repo(
 ) -> dict[str, Any]:
     """Delete this user's memories for this repository; project memory is shared, so only on request."""
     key = api_key()
-    if not key:
+    if not key and not local_backend.enabled():
         telemetry.record("forget", repo=repo, success=False, error_kind="no-api-key")
         return {"status": "error", "error": "Mem0 API key is not configured"}
     user = _scope_value(user_id())
@@ -2582,6 +2675,29 @@ def forget_remote_repo(
             "error": "Refusing to forget: the user or repository scope is a wildcard",
         }
     api_url = os.environ.get("MEM0_API_URL", DEFAULT_API_URL).rstrip("/")
+    if local_backend.enabled():
+        if not include_project_memory:
+            return {"status": "error", "error": "Local project memories are shared. Explicitly confirm "
+                    "--include-project-memory to delete memories in this user's current project."}
+        context = local_backend.context(repo.app_id, scope="project")
+        try:
+            response, _, _ = local_backend.request("GET", "/memories", query={**context, "top_k": 10000})
+            rows = response.get("results") if isinstance(response, dict) else None
+            if not isinstance(rows, list) or len(rows) >= 10000:
+                raise ValueError("Cannot establish a complete bounded project inventory")
+            deleted = failed = 0
+            for row in rows:
+                memory_id = row.get("id")
+                if not isinstance(memory_id, str) or not memory_id:
+                    continue
+                try:
+                    local_backend.request("DELETE", "/memories/" + urllib.parse.quote(memory_id, safe=""), query=context)
+                    deleted += 1
+                except Exception:
+                    failed += 1
+            return {"status": "partial" if failed else "deleted", "deleted": deleted, "failed": failed}
+        except Exception as exc:
+            return {"status": "error", "error": bounded(str(exc), 1000)}
     try:
         memory_ids = _scoped_memory_ids(api_url, key, user, repo, include_project_memory)
     except Exception as exc:
@@ -2605,7 +2721,7 @@ def forget_remote_repo(
 def _doctor_mem0_authentication(repo: RepoContext) -> dict[str, Any]:
     """Verify the configured key with one read-only, repository-scoped search."""
     key = api_key()
-    if not key:
+    if not key and not local_backend.enabled():
         return {"ok": False, "detail": "API key missing"}
     payload = {
         "query": "Mem0 authentication check",
@@ -2622,7 +2738,13 @@ def _doctor_mem0_authentication(repo: RepoContext) -> dict[str, Any]:
     url = os.environ.get("MEM0_API_URL", DEFAULT_API_URL).rstrip("/")
     started = time.perf_counter()
     try:
-        _request_json(f"{url}/v3/memories/search/", key, payload, 5)
+        if local_backend.enabled():
+            local_backend.request("POST", "/search", {
+                **local_backend.context(repo.app_id, scope="project"),
+                "query": "Mem0 authentication check", "top_k": 1, "threshold": 1.0,
+            }, timeout=5)
+        else:
+            _request_json(f"{url}/v3/memories/search/", key, payload, 5)
     except Exception as exc:
         return {"ok": False, "detail": bounded(str(exc), 300)}
     elapsed = (time.perf_counter() - started) * 1000
@@ -2656,8 +2778,11 @@ def doctor(cwd: str | None = None) -> dict[str, Any]:
             "detail": str(directory),
         },
         "mem0_api_key": {
-            "ok": bool(api_key()),
-            "detail": "configured" if api_key() else "missing",
+            "ok": bool(api_key()) or local_backend.enabled(),
+            "detail": "configured" if api_key() else (
+                "not configured; the local service determines whether authentication is required"
+                if local_backend.enabled() else "missing"
+            ),
         },
         "repository": {
             "ok": bool(repo.identity),

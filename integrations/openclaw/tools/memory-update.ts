@@ -10,6 +10,7 @@ export function createMemoryUpdateTool(deps: ToolDeps) {
     label: "Memory Update",
     description: "Update an existing memory's text in place when a stored fact has changed -- requires the memory ID. Atomic and preserves the ID and history, so prefer this over deleting and re-adding.",
     parameters: Type.Object({
+      scope: Type.Optional(Type.String({description: "Local shared-v1: auto, personal, project, private, session; global/legacy are read-only"})),
       memoryId: Type.String({ description: "The memory ID to update" }),
       text: Type.String({ description: "The new text (replaces old)" }),
     }),

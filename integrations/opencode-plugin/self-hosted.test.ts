@@ -1,13 +1,20 @@
-import {afterEach, describe, expect, test} from "bun:test";
+import {afterEach, beforeEach, describe, expect, test} from "bun:test";
 import {mkdtempSync, mkdirSync, writeFileSync} from "fs";
 import {tmpdir} from "os";
 import {join} from "path";
 import {resolveBackendSettings, SelfHostedMemoryClient} from "./self-hosted";
 
 const originalFetch = globalThis.fetch;
+const originalPolicy = process.env.MEM0_SCOPE_POLICY;
+
+beforeEach(() => {
+  process.env.MEM0_SCOPE_POLICY = "legacy";
+});
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  if (originalPolicy === undefined) delete process.env.MEM0_SCOPE_POLICY;
+  else process.env.MEM0_SCOPE_POLICY = originalPolicy;
 });
 
 test("resolves the shared self-hosted settings", () => {
@@ -26,6 +33,28 @@ test("resolves the shared self-hosted settings", () => {
 });
 
 describe("SelfHostedMemoryClient", () => {
+  test("does not fabricate a successful Platform async event", async () => {
+    const client = new SelfHostedMemoryClient("http://127.0.0.1:8888", "alice");
+    await expect(client.client.get("/v1/event/unknown/")).rejects.toThrow("synchronous");
+  });
+
+  test("paginates local lists without repeating the first page", async () => {
+    let url = "";
+    globalThis.fetch = (async (input) => {
+      url = String(input);
+      return new Response(JSON.stringify({results: [1, 2, 3, 4, 5].map(id => ({id: String(id)}))}), {status: 200});
+    }) as typeof fetch;
+    const client = new SelfHostedMemoryClient("http://127.0.0.1:8888", "alice");
+    const result = await client.getAll({filters: {user_id: "alice"}, page: 2, pageSize: 2});
+    expect(new URL(url).searchParams.get("top_k")).toBe("5");
+    expect(result.results.map((row: any) => row.id)).toEqual(["3", "4"]);
+    expect(result.has_more).toBe(true);
+  });
+
+  test("rejects pages beyond the local listing window", async () => {
+    const client = new SelfHostedMemoryClient("http://127.0.0.1:8888", "alice");
+    await expect(client.getAll({page: 101, pageSize: 100})).rejects.toThrow("10000");
+  });
   test("maps project scope to the local server agent namespace", async () => {
     let request: {url: string; init?: RequestInit} | undefined;
     globalThis.fetch = (async (input, init) => {

@@ -2600,6 +2600,7 @@ def test_mcp_tool_contract_is_small_and_read_only():
         "category",
         "scope",
         "run_id",
+        "project_id",
     }
     assert tool["inputSchema"]["required"] == ["query"]
     assert tool["inputSchema"]["properties"]["top_k"]["minimum"] == 1
@@ -4201,6 +4202,10 @@ def test_every_search_scope_pins_an_owned_identity():
     for scope in memory_core.SEARCH_SCOPES:
         for directory in ("", "apps/web"):
             filters = memory_core._search_filters("priya", _payments(directory), scope)
+            if scope == "global":
+                # Global deliberately spans projects, but never spans users.
+                assert filters == {"user_id": "priya"}
+                continue
             for branch in filters.get("OR", [filters]):
                 values = _flatten_filter_values(branch)
                 assert values.get("user_id") == "priya" or values.get("agent_id") == "payments-api", (

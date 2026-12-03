@@ -1,0 +1,4 @@
+**
+!server/
+!server/routers/
+!server/routers/shared_memory.py

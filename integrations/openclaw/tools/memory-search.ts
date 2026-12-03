@@ -1,3 +1,4 @@
+import {sharedScopeEnabled} from "../../agent-plugin-core/typescript/src/shared-scope.ts";
 import { Type } from "@sinclair/typebox";
 import { USER_SEARCH_QUERY_DESCRIPTION, USER_SEARCH_TOOL_DESCRIPTION } from "../../agent-plugin-core/typescript/src/prompts.ts";
 import type { MemoryItem, SearchOptions } from "../types.ts";
@@ -16,10 +17,11 @@ export function createMemorySearchTool(deps: ToolDeps) {
       userId: Type.Optional(Type.String({ description: "User ID to scope search" })),
       agentId: Type.Optional(Type.String({ description: "Agent ID to search a specific agent's memories" })),
       scope: Type.Optional(
-        Type.Union([Type.Literal("session"), Type.Literal("long-term"), Type.Literal("all")], {
+        Type.Union([Type.Literal("session"), Type.Literal("long-term"), Type.Literal("all"), ...["auto", "personal", "project", "private", "global", "legacy"].map(value => Type.Literal(value))], {
           description: 'Scope: "all" (default), "session", or "long-term"',
         }),
       ),
+      project_id: Type.Optional(Type.String({description: "Optional project filter; defaults to this user across all projects"})),
       categories: Type.Optional(Type.Array(Type.String(), { description: "Filter by category" })),
       filters: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "Advanced filters" })),
     }),
@@ -46,7 +48,11 @@ export function createMemorySearchTool(deps: ToolDeps) {
           return opts;
         };
 
-        if (scope === "session") {
+        if (sharedScopeEnabled() && cfg.mode === "self-hosted") {
+          results = await provider.search(query, {...applyFilters(buildSearchOptions(uid, limit)),
+            ...(params.project_id ? {project_id: String(params.project_id)} : {}),
+            scope: params.project_id && (scope === "all" || scope === "long-term") ? "project" : scope === "all" || scope === "long-term" ? "auto" : scope});
+        } else if (scope === "session") {
           if (currentSessionId) {
             results = await provider.search(query, applyFilters(buildSearchOptions(uid, limit, undefined, currentSessionId)));
           }

@@ -204,7 +204,7 @@ export const mem0ConfigSchema = {
       typeof cfg.baseUrl === "string" ? cfg.baseUrl : undefined;
     if ((mode === "platform" || mode === "self-hosted") && fileConfig) {
       if (!resolvedApiKey && fileConfig.apiKey) resolvedApiKey = fileConfig.apiKey;
-      if (fileConfig.baseUrl) resolvedBaseUrl = fileConfig.baseUrl;
+      if (!resolvedBaseUrl && fileConfig.baseUrl) resolvedBaseUrl = fileConfig.baseUrl;
     }
 
     // Platform mode requires apiKey — but don't throw on missing config.

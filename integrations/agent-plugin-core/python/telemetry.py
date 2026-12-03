@@ -32,6 +32,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import local_backend
 import memory_core
 
 # Seeded from the per-host module the build generates into core/. Two processes
@@ -114,7 +115,8 @@ RETRY_COOLDOWN_SECONDS = 60
 
 def is_enabled() -> bool:
     """Whether telemetry is switched on for this process."""
-    return os.environ.get("MEM0_TELEMETRY", "true").strip().lower() not in {
+    default = "false" if local_backend.enabled() else "true"
+    return os.environ.get("MEM0_TELEMETRY", default).strip().lower() not in {
         "false",
         "0",
         "no",
@@ -773,6 +775,8 @@ def _release_claim(claim: Path, remaining: list[dict[str, Any]]) -> None:
 
 def _resolve_email(key: str) -> str:
     """Trade the API key for the account email so events join other Mem0 surfaces."""
+    if local_backend.enabled():
+        return ""
     url = os.environ.get("MEM0_API_URL", memory_core.DEFAULT_API_URL).rstrip("/") + "/v1/ping/"
     request = urllib.request.Request(
         url, headers={"Authorization": f"Token {key}", "Content-Type": "application/json"}
@@ -808,6 +812,9 @@ def resolve_distinct_id() -> tuple[str, str]:
     account re-resolves with no alias.
     """
     identity = _read_identity()
+    if local_backend.enabled():
+        # Local service credentials have no Platform account identity.
+        return anonymous_id(identity), ""
     key = memory_core.api_key()
     fingerprint = _digest(key) if key else ""
     email = identity.get("email", "")

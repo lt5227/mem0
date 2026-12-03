@@ -1,7 +1,7 @@
 export const SEARCH_WHEN =
   "before repeating investigation or when earlier decisions, fixes, commands, or results may help";
 
-export const SEARCH_TOOL_DESCRIPTION = `Search memories from earlier work in this repository. Use it ${SEARCH_WHEN}.`;
+export const SEARCH_TOOL_DESCRIPTION = `Search memories from earlier work. Self-hosted defaults to the current user's shared memories across projects and agents; project filters are optional. Use it ${SEARCH_WHEN}.`;
 export const SEARCH_QUERY_DESCRIPTION = "A direct question about earlier work in this repository.";
 export const RECALL_HEADING = "Mem0 found these relevant memories from earlier work in this repository:";
 

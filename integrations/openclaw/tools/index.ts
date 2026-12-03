@@ -1,3 +1,4 @@
+import {sharedScopeEnabled, withSharedContext} from "../../agent-plugin-core/typescript/src/shared-scope.ts";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk";
 import type { Mem0Config, Mem0Provider, AddOptions, SearchOptions } from "../types.ts";
 import type { Backend } from "../backend/base.ts";
@@ -29,13 +30,20 @@ export interface ToolDeps {
 export function registerAllTools(deps: ToolDeps): void {
   const { api } = deps;
   const nonOptional = { optional: false };
+  const register = (tool: any) => {
+    if (sharedScopeEnabled() && deps.cfg.mode === "self-hosted") {
+      (api.registerTool as any)((ctx: any) => ({...tool, execute: (...args: any[]) =>
+        withSharedContext({...ctx, ...(args[1]?.scope ? {scope: args[1].scope} : {}),
+          ...(args[1]?.confirm ? {confirm: true} : {})}, () => tool.execute(...args))}), {...nonOptional, names: [tool.name]});
+    } else api.registerTool(tool, nonOptional);
+  };
 
-  api.registerTool(createMemorySearchTool(deps), nonOptional);
-  api.registerTool(createMemoryAddTool(deps), nonOptional);
-  api.registerTool(createMemoryGetTool(deps), nonOptional);
-  api.registerTool(createMemoryListTool(deps), nonOptional);
-  api.registerTool(createMemoryUpdateTool(deps), nonOptional);
-  api.registerTool(createMemoryDeleteTool(deps), nonOptional);
-  api.registerTool(createMemoryEventListTool(deps), nonOptional);
-  api.registerTool(createMemoryEventStatusTool(deps), nonOptional);
+  register(createMemorySearchTool(deps));
+  register(createMemoryAddTool(deps));
+  register(createMemoryGetTool(deps));
+  register(createMemoryListTool(deps));
+  register(createMemoryUpdateTool(deps));
+  register(createMemoryDeleteTool(deps));
+  register(createMemoryEventListTool(deps));
+  register(createMemoryEventStatusTool(deps));
 }

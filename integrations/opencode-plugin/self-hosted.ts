@@ -1,3 +1,4 @@
+import {sharedRequest, sharedScopeEnabled, withSharedContext} from "../agent-plugin-core/typescript/src/shared-scope.ts";
 import {existsSync, readFileSync} from "fs";
 import {homedir} from "os";
 import {join} from "path";
@@ -97,6 +98,7 @@ function scopeParams(filters: Record<string, unknown>): Record<string, string> {
 }
 
 export class SelfHostedMemoryClient {
+  sharedContext: Record<string, unknown> = {};
   readonly client: {get: (path: string) => Promise<{data: unknown}>};
 
   constructor(
@@ -105,9 +107,12 @@ export class SelfHostedMemoryClient {
     private readonly apiKey = "",
   ) {
     this.client = {
-      get: async (path: string) => ({data: path.startsWith("/v1/event/")
-        ? {event_id: path.split("/").filter(Boolean).at(-1), status: "SUCCEEDED"}
-        : await this.request("GET", path)}),
+      get: async (path: string) => {
+        if (path.startsWith("/v1/event/")) {
+          throw new Error("Self-hosted writes are synchronous; Platform async event polling is unsupported. Verify the returned memory IDs with get_memory.");
+        }
+        return {data: await this.request("GET", path)};
+      },
     };
   }
 
@@ -117,6 +122,8 @@ export class SelfHostedMemoryClient {
     body?: unknown,
     params?: Record<string, string | number | undefined>,
   ): Promise<any> {
+    const scoped = withSharedContext(this.sharedContext, () => sharedRequest("opencode", method, path, body, params));
+    path = scoped.path; body = scoped.body; params = scoped.params;
     const url = new URL(`${this.baseUrl}${path}`);
     for (const [key, value] of Object.entries(params ?? {})) {
       if (value !== undefined) url.searchParams.set(key, String(value));
@@ -141,6 +148,7 @@ export class SelfHostedMemoryClient {
   async add(messages: Array<Record<string, unknown>>, options: Record<string, unknown>): Promise<any> {
     const payload: Record<string, unknown> = {...options, messages};
     const appId = payload.app_id;
+    if (sharedScopeEnabled()) payload.project_id = appId;
     delete payload.app_id;
     if (typeof appId === "string" && appId && !payload.agent_id) {
       payload.agent_id = projectAgentId(appId);
@@ -153,7 +161,9 @@ export class SelfHostedMemoryClient {
     const payload: Record<string, unknown> = {
       query,
       filters,
+      ...(options.automatic !== undefined ? {automatic: options.automatic} : {}),
       top_k: options.topK ?? 10,
+      ...(sharedScopeEnabled() && filters.scope ? {scope: filters.scope} : {}),
     };
     if (options.threshold !== undefined) payload.threshold = options.threshold;
     return this.request("POST", "/search", payload);
@@ -161,27 +171,43 @@ export class SelfHostedMemoryClient {
 
   async getAll(options: Record<string, unknown>): Promise<any> {
     const filters = adaptFilters(options.filters, this.defaultUserId);
-    return this.request("GET", "/memories", undefined, {
+    const page = Number(options.page ?? 1);
+    const pageSize = Number(options.pageSize ?? 100);
+    if (!Number.isInteger(page) || page < 1 || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 1000) {
+      throw new Error("Self-hosted pagination requires page >= 1 and pageSize between 1 and 1000.");
+    }
+    const end = page * pageSize;
+    if (end >= 10000) throw new Error("Self-hosted pagination supports a window smaller than 10000 memories; narrow the project filter.");
+    const result = await this.request("GET", "/memories", undefined, {
       ...scopeParams(filters),
-      top_k: Number(options.pageSize ?? 100),
+      ...(sharedScopeEnabled() && filters.scope ? {scope: String(filters.scope)} : {}),
+      top_k: end + 1,
     });
+    const rows = Array.isArray(result) ? result : result.results ?? [];
+    return {
+      ...(Array.isArray(result) ? {} : result),
+      results: rows.slice((page - 1) * pageSize, end),
+      page,
+      page_size: pageSize,
+      has_more: rows.length > end,
+    };
   }
 
-  async get(id: string): Promise<any> {
-    return this.request("GET", `/memories/${encodeURIComponent(id)}`);
+  async get(id: string, options: Record<string, string> = {}): Promise<any> {
+    return this.request("GET", `/memories/${encodeURIComponent(id)}`, undefined, options);
   }
 
   async update(id: string, options: Record<string, unknown>): Promise<any> {
     return this.request("PUT", `/memories/${encodeURIComponent(id)}`, options);
   }
 
-  async delete(id: string): Promise<any> {
-    return this.request("DELETE", `/memories/${encodeURIComponent(id)}`);
+  async delete(id: string, options: Record<string, string> = {}): Promise<any> {
+    return this.request("DELETE", `/memories/${encodeURIComponent(id)}`, undefined, options);
   }
 
   async deleteAll(options: Record<string, unknown>): Promise<any> {
     const filters = adaptFilters(options, this.defaultUserId);
-    return this.request("DELETE", "/memories", undefined, scopeParams(filters));
+    return this.request("DELETE", "/memories", undefined, {...scopeParams(filters), ...(sharedScopeEnabled() ? {scope: String(options.scope ?? "auto"), confirm: String(options.confirm ?? false)} : {})});
   }
 
   async deleteUsers(options: Record<string, unknown>): Promise<any> {

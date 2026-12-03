@@ -18,6 +18,14 @@ describe("plugin manifest", () => {
   });
 });
 
+it("an explicit self-hosted endpoint takes priority over saved login fallback", () => {
+  const cfg = mem0ConfigSchema.parse(
+    {mode: "self-hosted", baseUrl: "http://127.0.0.1:18888", apiKey: "test-key"},
+    {baseUrl: "http://127.0.0.1:8888"},
+  );
+  expect(cfg.baseUrl).toBe("http://127.0.0.1:18888");
+});
+
 // ---------------------------------------------------------------------------
 // Exported constants
 // ---------------------------------------------------------------------------

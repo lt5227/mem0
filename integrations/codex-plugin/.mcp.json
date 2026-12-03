@@ -3,7 +3,9 @@
     "mem0": {
       "type": "stdio",
       "command": "python3",
-      "args": ["./core/mcp_server.py"],
+      "args": [
+        "./core/mcp_server.py"
+      ],
       "cwd": ".",
       "env_vars": [
         "MEM0_API_KEY",
@@ -12,7 +14,12 @@
         "MEM0_USER_ID",
         "MEM0_RESOLVED_USER_ID",
         "MEM0_PROJECT_ID",
-        "MEM0_TELEMETRY"
+        "MEM0_TELEMETRY",
+        "MEM0_MODE",
+        "MEM0_SETTINGS_FILE",
+        "MEM0_NATIVE_MEMORY_SYNC",
+        "MEM0_CODE_SEARCH_SCOPE",
+        "MEM0_CODE_AUTO_FLUSH"
       ]
     }
   }

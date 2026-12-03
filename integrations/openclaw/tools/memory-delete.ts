@@ -10,6 +10,7 @@ export function createMemoryDeleteTool(deps: ToolDeps) {
     label: "Memory Delete",
     description: "Delete memories that are wrong, obsolete, or that the user asks to forget. Provide memoryId, a query to search-and-delete, or all:true for bulk deletion (requires confirm:true). Irreversible -- never delete speculatively or wipe everything without an explicit request.",
     parameters: Type.Object({
+      scope: Type.Optional(Type.String({description: "Local shared-v1: auto, personal, project, private, session; global/legacy are read-only"})),
       memoryId: Type.Optional(Type.String({ description: "Specific memory ID to delete" })),
       query: Type.Optional(Type.String({ description: "Search query to find and delete" })),
       agentId: Type.Optional(Type.String({ description: "Agent ID to scope deletion" })),

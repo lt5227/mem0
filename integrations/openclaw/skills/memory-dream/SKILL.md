@@ -4,7 +4,7 @@ description: >
   Memory consolidation protocol. Reviews all stored memories, merges duplicates,
   removes noise and credentials, rewrites unclear entries, and applies configured retention windows.
   Use when the user asks to clean up, consolidate, or review their memories.
-  Also triggers automatically after sufficient activity (configurable).
+  Automatic activity-based triggering requires explicit skills.dream.auto=true.
 user-invocable: true
 metadata: {"openclaw": {"injected": true, "emoji": "💤"}}
 ---
@@ -81,7 +81,7 @@ Identify which memories need action. Use the tools to investigate.
 Use the timestamps returned by `memory_list` to identify memories added since the last consolidation. Use `memory_search` only when semantic lookup is needed to find related or duplicate memories.
 
 **Classify each target into one of these actions:**
-- DELETE: contains credentials, exceeds its configured retention window, is pure noise, is raw tool output, or is a standalone timestamp
+- DELETE: contains credentials, has an explicitly assigned expiration, is pure noise, is raw tool output, or is a standalone timestamp
 - MERGE: two or more memories express the same fact in different words, or a series tracks incremental changes to the same entity
 - REWRITE: vague, missing temporal anchor, uses first person instead of third, or overly verbose
 - RECATEGORIZE: the text is useful but its category metadata is wrong
@@ -98,8 +98,12 @@ Delete immediately using `memory_delete`:
 - Raw tool output stored as memory
 - Heartbeat or cron execution records
 - Generic acknowledgments stored as memory ("ok", "got it")
-- Operational memories beyond the configured retention window (default: 7 days)
-- Project memories beyond the configured retention window (default: 90 days)
+- Temporary records with an explicit `expires_at` that has elapsed
+
+Never delete a durable memory solely because of its age. Category retention defaults
+are review hints, not authorization to expire existing records. Preserve old decisions
+and historical evidence unless the user explicitly asks to remove them. Do not infer
+an expiration for existing project memories from the current category configuration.
 
 ### 3b. Merge duplicates
 

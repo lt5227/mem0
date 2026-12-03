@@ -1,9 +1,0 @@
-{
-  "mcpServers": {
-    "mem0": {
-      "type": "stdio",
-      "command": "bash",
-      "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/run_mcp_server.sh"]
-    }
-  }
-}

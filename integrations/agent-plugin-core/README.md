@@ -18,7 +18,8 @@ integrations/
 ├── cursor-plugin/           # Native Cursor package and adapter
 ├── codex-plugin/            # Native Codex package and adapter
 ├── kimi-plugin/             # Native Kimi package and adapter
-└── antigravity-plugin/      # Native Antigravity package and adapter
+├── antigravity-plugin/      # Native Antigravity package and adapter
+└── zcode-plugin/            # Local thin ZCode compatibility adapter
 ```
 
 Each native directory owns only its manifest, native hooks or adapter, tests, and `plugin-build.json`. Its `core/` and `skills/` directories are generated from this module. They are committed because clients install a self-contained plugin directory and the Agent Plugins specification forbids package files from resolving outside the plugin root.
@@ -70,6 +71,15 @@ done
 ```
 
 Use `--sync` instead of `--check` after changing `python/` or `skills/`. This only replaces generated `core/` and `skills/` content; it does not change manifests, adapters, tests, or the Claude sidekick.
+
+The local self-hosted transport is an optional boundary in `python/local_backend.py`;
+Platform requests keep the official behavior. Same-user local recall defaults to
+`global`; the project is write provenance and an optional explicit read filter.
+`python/native_memory.py` optionally mirrors successful Claude/ZCode native
+Markdown writes and reuses the official durable handoff worker. A replacement
+is confirmed before prior file chunks are removed. ZCode uses the official direct
+response collector and hands off a checkpoint at each Stop because its installed
+runtime exposes no compaction/session-end hook.
 
 Run every offline Python and TypeScript check and write one machine-readable report:
 
@@ -124,3 +134,30 @@ Python status uses `subagent_runs` and `last_subagent`. Legacy SQLite names and 
 An uncorrelated subagent completion is kept as its own record; the plugin never guesses which overlapping run completed. Codex's documented hook fields already match the shared input contract, so no speculative field aliases or unsupported failure event are registered.
 
 Offline conformance exercises the adapters and MCP servers with native-shaped payloads and builds each distributable package. It does not establish that every installed editor or Harness version loads the plugin correctly; those checks require smoke tests in the actual hosts.
+
+When Cursor imports the Claude package, the builder also embeds the canonical
+Cursor adapter as `core/cursor_hooks.py`. The Claude entrypoint routes only payloads
+carrying Cursor's native version field to that adapter. The optional
+`scripts/install_cursor_capture.py` installer adds Cursor's `afterAgentResponse`
+collector, which Claude hook conversion does not provide. Cursor records responses
+and checkpoints at Stop, before editor shutdown can dispose the shell executor.
+
+### Local delivery patch (2026-10-22)
+
+The self-hosted transport retains the official extraction and search core. Local
+workers serialize delivery with an OS file lock and retain pending input through
+outages and process exits. Local failures no longer expire after seven days or
+become terminal after five attempts. Successful batch receipts prevent replay of
+confirmed batches. Platform retry policy is unchanged. Session startup recalls
+bounded relevant references; a short or failed first prompt does not consume the
+next useful recall.
+
+Cursor translates common output into native `additional_context` on sessionStart
+and postToolUse. beforeSubmitPrompt cannot inject context, so question recall is
+cached until a tool boundary. OpenCode captures completed user/assistant pairs on
+session.idle and injects current-session recall through the system transform.
+OpenCode/OpenClaw have a durable outbox alongside the shared TypeScript lifecycle;
+Hermes retains the official provider with persist-before-send local HTTP turns.
+Successful outbox receipts contain no conversation text. Delivery is at least
+once: an accepted request with a lost response can be retried. These additions do
+not replace the official memory extraction engine.

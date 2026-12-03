@@ -33,6 +33,7 @@ export type Mem0Config = {
 };
 
 export interface AddOptions {
+  scope?: string;
   user_id: string;
   run_id?: string;
   custom_instructions?: string;
@@ -45,6 +46,9 @@ export interface AddOptions {
 }
 
 export interface SearchOptions {
+  project_id?: string;
+  automatic?: boolean;
+  scope?: string;
   user_id: string;
   run_id?: string;
   top_k?: number;
@@ -89,7 +93,7 @@ export interface SkillsConfig {
   };
   dream?: {
     enabled?: boolean;
-    /** Enable automatic triggering based on activity gates. Default: true when dream enabled. */
+    /** Explicit opt-in for automatic consolidation. Default: false; manual dream stays available. */
     auto?: boolean;
     /** Minimum hours between consolidations. Default: 24. */
     minHours?: number;
@@ -107,6 +111,7 @@ export interface SkillsConfig {
 }
 
 export interface ListOptions {
+  scope?: string;
   user_id: string;
   run_id?: string;
   page_size?: number;

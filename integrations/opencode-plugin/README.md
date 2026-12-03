@@ -41,8 +41,17 @@ settings in `~/.mem0/settings.json`:
 
 The OpenCode plugin reads these settings directly. An API key is optional when
 the local server has authentication disabled; when present it is sent as
-`X-API-Key`. Project scope is translated to the local server's
-`agent_id=project:<app_id>` convention, matching Codex and ZCode.
+`X-API-Key`. With `scope_policy=shared-v2`, reads default to the configured user's
+shared memories across agents, projects and legacy records. The current project
+is write provenance and an optional explicit read filter. Without that policy,
+project scope uses the legacy `agent_id=project:<app_id>` convention.
+
+Local HTTP writes complete synchronously and do not return Platform background
+events. `get_event_status` therefore reports unsupported rather than inventing a
+successful event; verify returned IDs with `get_memory`. Local `get_memories`
+implements client-side pages within a window smaller than 10,000 records (page
+size 1–1,000); it returns `has_more`, not a fabricated total. These pages are not
+a snapshot across concurrent writes. Narrow the project filter for larger lists.
 
 ## What's included
 

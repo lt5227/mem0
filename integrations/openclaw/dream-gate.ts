@@ -38,6 +38,13 @@ const DEFAULTS: DreamGateConfig = {
 
 const LOCK_STALE_MS = 60 * 60 * 1000; // 1 hour
 
+/** Destructive consolidation is opt-in; loading skills never opts a user in. */
+export function isAutoDreamEnabled(
+  config?: { enabled?: boolean; auto?: boolean },
+): boolean {
+  return config?.enabled !== false && config?.auto === true;
+}
+
 // ============================================================================
 // State Persistence
 // ============================================================================

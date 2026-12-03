@@ -19,17 +19,18 @@ from errors import (
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
-from models import RequestLog, User
 from memory_store import memory_ids_from_add_response, serialize_memory
+from models import RequestLog, User
 from pydantic import BaseModel, Field
 from rate_limit import limiter
-from routers import api_keys as api_keys_router
 from routers import analytics as analytics_router
+from routers import api_keys as api_keys_router
 from routers import auth as auth_router
 from routers import categories as categories_router
 from routers import entities as entities_router
 from routers import exports as exports_router
 from routers import requests as requests_router
+from routers import shared_memory as shared_memory_router
 from routers import webhooks as webhooks_router
 from schemas import MessageResponse
 from server_state import (
@@ -207,6 +208,7 @@ app.include_router(entities_router.router)
 app.include_router(exports_router.router)
 app.include_router(requests_router.router)
 app.include_router(webhooks_router.router)
+app.include_router(shared_memory_router.router)
 
 
 class Message(BaseModel):
@@ -428,9 +430,30 @@ def add_memory(memory_create: MemoryCreate, background_tasks: BackgroundTasks, _
 
 
 ALL_MEMORIES_LIMIT = 1000
+def _list_newest_pgvector_rows(vector_store: Any, limit: int) -> List[Any]:
+    """Return the newest rows; a bare `LIMIT` returns an arbitrary (oldest-heap-first) subset."""
+    from mem0.vector_stores.pgvector import OutputData, sql
+
+    vector_store._ensure_collection()
+    with vector_store._get_cursor() as cur:
+        cur.execute(
+            sql.SQL(
+                "SELECT id, payload FROM {} "
+                "ORDER BY payload->>'created_at' DESC NULLS LAST, id DESC LIMIT %s"
+            ).format(vector_store._col()),
+            (limit,),
+        )
+        return [OutputData(id=str(r[0]), score=None, payload=r[1]) for r in cur.fetchall()]
+
+
 def _list_all_memories(limit: int = ALL_MEMORIES_LIMIT) -> Dict[str, Any]:
-    results = get_memory_instance().vector_store.list(top_k=limit)
-    rows = results[0] if results and isinstance(results, list) and isinstance(results[0], list) else results or []
+    vector_store = get_memory_instance().vector_store
+    if type(vector_store).__name__ == "PGVector":
+        rows = _list_newest_pgvector_rows(vector_store, limit)
+    else:
+        results = vector_store.list(top_k=limit)
+        rows = results[0] if results and isinstance(results, list) and isinstance(results[0], list) else results or []
+        rows = sorted(rows, key=lambda row: (getattr(row, "payload", None) or {}).get("created_at") or "", reverse=True)
     return {"results": [serialize_memory(row) for row in rows]}
 
 

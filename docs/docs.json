@@ -153,6 +153,7 @@
                       "open-source/features/multimodal-support",
                       "open-source/features/custom-instructions",
                       "open-source/features/rest-api",
+                  "open-source/features/shared-memory-scopes",
                       "open-source/features/openai-compatibility",
                       "platform/features/memory-expiration"
                     ]

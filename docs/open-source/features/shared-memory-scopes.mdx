@@ -1,0 +1,93 @@
+---
+title: "Local shared memory scopes"
+description: "Use the local shared-v2 REST contract to share personal and project memories across trusted agents."
+icon: "users"
+---
+
+The `shared-v2` extension in this local branch exposes `/v1/shared-memory` alongside the existing REST API. It routes memories for trusted local clients. It uses the server's existing authentication and does not introduce a tenant access-control system.
+
+## Scope contract
+
+Every request carries `user_id` and `source_client`. Supply the canonical `project_id` for a project workspace, `owner_agent` for a distinct agent, and `session_id` for a conversation.
+
+| Scope | Write destination | Recall |
+| --- | --- | --- |
+| `auto` | Current project, or personal when no project exists; transient summaries require a session | Personal, all projects and unclassified legacy records for this user |
+| `personal` | `agent_id=shared:personal` | Personal shared facts |
+| `project` | `agent_id=project:<project_id>` | One project, shared across clients |
+| `private` | A project and owner bucket | That owner's private facts |
+| `session` | An owner bucket plus client-prefixed `run_id` | One conversation; expiry date is capped at the current UTC date plus seven days |
+| `global` | Read only | Same user-wide shared discovery as auto |
+| `legacy` | Read only | This user's unclassified historical records |
+
+The server filters scopes before vector retrieval. It merges scoped results by memory ID. A source session is provenance for long-term memories, not a long-term deduplication partition. Reserved identity/provenance metadata cannot move a record to another scope.
+
+## Write and search
+
+These examples assume the local server listens on port 8888 and `MEM0_API_KEY` contains a valid server key when authentication is enabled.
+
+The local transport can omit a key only when the server explicitly runs with `AUTH_DISABLED=true`. Do not use a dummy key for that mode. The portable package enables authentication by default and generates fresh recipient credentials.
+
+```bash
+curl -X POST http://127.0.0.1:8888/v1/shared-memory/memories \
+  -H "Content-Type: application/json" -H "X-API-Key: $MEM0_API_KEY" \
+  -d '{"user_id":"lilei","source_client":"codex","project_id":"mem0ai-mem0","session_id":"example-session","scope":"project","infer":false,"messages":[{"role":"user","content":"Use the project test environment for server tests."}],"metadata":{"type":"convention"}}'
+
+curl -X POST http://127.0.0.1:8888/v1/shared-memory/search \
+  -H "Content-Type: application/json" -H "X-API-Key: $MEM0_API_KEY" \
+  -d '{"user_id":"lilei","source_client":"hermes","project_id":"mem0ai-mem0","query":"server test environment","scope":"auto","top_k":10}'
+```
+
+Create accepts an optional `prompt` string, up to 30,000 characters. The server forwards it to the existing OSS SDK for that call's fact extraction; it does not change the authenticated principal, scope policy, model configuration, or stored historical records. The official coding-agent core's local transport supplies its durable-knowledge extraction instructions through this field. Local writes complete synchronously and return memory results; they do not emulate Platform background event IDs.
+
+Search accepts metadata `filters`, `threshold`, `show_expired`, and `automatic` (default false). `project_id` supplies workspace context; set `scope=project` to restrict server-side search to that project. Identity fields belong in the request context, rather than inside metadata filters. `top_k` is between 1 and 1000. Search responses include `scope_policy` and `scopes_searched`; returned memory records include their classified `scope`.
+
+Metadata logic accepts `AND`/`OR`/`NOT` and their `$and`/`$or`/`$not` spellings. The server canonicalizes these predicates and combines them as an additional conjunction with its authoritative user and bucket conditions before SDK normalization and vector retrieval. Caller OR conditions cannot replace the scope OR, and nested identity overrides are rejected. Malformed logical operands are rejected instead of silently dropping a condition.
+
+An optional `origin_session_id` restricts a search to records produced in a known source session. It accepts a nonempty string up to 512 characters, without wildcards or control characters. The server resolves bare session IDs against known client prefixes and recognizes historical `session_id` and `run_id` provenance. This additional filter only narrows the authoritative user and scope filter. It does not identify the session making the request or turn a long-term record into session-scoped memory. The Python `search_memories` tool's optional `run_id` is translated to this field by the local transport.
+
+## Other operations
+
+| Method | Path below `/v1/shared-memory` | Parameters |
+| --- | --- | --- |
+| GET | `/policy` | Policy version and defaults |
+| GET | `/stats` | Account total, default-visible count and counts by scope (including expired records) |
+| GET | `/memories` | Scope context, `top_k` (1–10000), optional `show_expired` |
+| GET | `/memories/{id}` | Scope context |
+| PUT | `/memories/{id}` | Scope context in query; JSON `text`, `metadata`, or `expiration_date` |
+| DELETE | `/memories/{id}` | Scope context |
+| GET | `/memories/{id}/history` | Scope context |
+| DELETE | `/memories` | Admin authentication, explicit personal/project/private/session scope, `confirm=true` |
+
+For GET/PUT/DELETE, context can also be sent as `X-Mem0-User-Id`, `X-Mem0-Source-Client`, `X-Mem0-Project-Id`, `X-Mem0-Owner-Agent`, `X-Mem0-Session-Id`, and `X-Mem0-Scope` headers. An ID outside the requested scope returns 403; an absent ID returns 404. Global and legacy contexts cannot mutate records. Bulk deletion additionally requires confirmation and a narrow scope.
+
+## Local clients and upgrades
+
+Codex and Claude Code use the official `agent-plugin-core` 0.3.3 capture, evidence store, redaction, batching, recovery worker, MCP implementation and skills, with a small local HTTP transport boundary. ZCode is a local host adapter generated from that same core. These are official-source-based packages with local compatibility changes, not unchanged upstream releases: the unmodified official Python integration speaks the Platform contract and cannot connect to this Docker REST service by changing a URL alone. The old independent Python/Shell runtime is no longer the active client implementation.
+
+The compatible local adapters opt in through `scope_policy: "shared-v2"` in `~/.mem0/settings.json`, with `mode: "self-hosted"` and the local `api_url`. Automatic recall ignores the old `global_search` preference once this policy is enabled. The default is user-wide public recall, including legacy history. Project scope is optional. Changing an ID under `auto` still requires that ID to belong to the current write project (or personal scope without a project); broad read access does not broaden mutation scope.
+
+The Python plugin status line shows both `scope=global` and `project=<id>` for the default policy. The scope describes user-wide recall; the project describes workspace context and write attribution. Keep the shared `default_scope` value as `auto` for the shared contract and older configuration compatibility. In the REST contract, `auto` reads are equivalent to `global`, while `auto` writes choose a writable project or personal bucket; `global` is read-only. The new Python core selects read and write scopes separately instead of applying one setting blindly to both. Counts in the banner describe shared inventory and account totals, not the number of results returned by an individual semantic search.
+
+The official Python MCP surface exposes `search_memories`; capture and explicit flushes use lifecycle hooks and the bundled skills. Its local search scopes are `global` (same-user shared discovery), `repo` (the current project), `dir` (the current project plus directory metadata), and `mine` (personal shared facts). The local transport also accepts an optional `project_id` on that tool to search any specified project; supplying it explicitly selects the REST `project` scope, even if the default search scope is global. Omit it for default user-wide discovery. This selector is rejected in Platform mode rather than pretending to offer the same local behavior. These are mapped to the REST scope contract; a Python tool call uses `repo` for the current project, while a direct REST request uses `project`. Leave the Python `search_scope` option empty for the local default `global`; the official Platform default remains `repo`.
+
+Project resolution uses an explicit `MEM0_PROJECT_ID`, the shared project map (including remote hash aliases), then a Git remote slug. A client installation directory is never a fallback project. OpenClaw binds its actual host workspace, agent and session context per asynchronous call. Codex, Claude Code and ZCode use MCP roots for tool calls. Each client retains its host-native hooks; installing only the MCP server supplies search tools, not automatic capture.
+
+Historical `project:*` records are read in place. Historical unclassified records are included by default; `legacy` optionally selects only those records. Old OpenClaw `user_id=<user>:agent:<owner>` records remain private to the corresponding owner. No existing IDs, vectors or payloads are rewritten by the policy layer. Existing REST clients continue using the legacy routes until updated.
+
+## Automatic context selection
+
+Automatic hooks set `automatic=true`. Eligible shared buckets are filtered before vector retrieval, using a single combined query across projects. The server fetches a candidate pool, excludes temporary/session-summary types, requires similarity of at least 0.45 and at least 80% of the best eligible score, then applies a 0.02 current-project ranking bonus. It removes exact duplicate text and returns at most five records, with at most 4000 characters of text including provenance. Very short queries inject nothing. These initial conservative thresholds are a local policy, not an official Mem0 universal relevance guarantee.
+
+Each injected record names its project, source, date and memory ID and is labeled historical reference data. Current instructions and verified source take priority. A relevant result can still be stale or contradictory; the agent must verify consequential claims. Manual search does not use the automatic gate and can use a lower threshold to inspect older records. No automatic recall rule deletes historical memories.
+
+Codex, Claude Code and ZCode recall automatically on a session's first prompt when it meets the default 20-character minimum. Later retrieval uses explicit searches and skills. Their hooks collect prompts, answers and bounded tool evidence into the official core's local SQLite evidence store. For Codex and Claude Code, a detached worker submits a batch after five completed exchanges (or earlier for large input), after five idle minutes, and at compaction or session end. The installed ZCode host does not emit PreCompact or SessionEnd, so its thin adapter schedules the same durable background handoff at each Stop instead. Pending work is recoverable at a later session start. This is durable-fact extraction, not a guarantee that every chat line becomes a memory or that forced termination cannot delay delivery.
+
+The local transport keeps session provenance in metadata and writes long-term batches into the current project. It supplies the combined durable repository/personal eligibility instructions to the OSS extractor; it does not pretend to reproduce Platform's separate personal and project extraction lanes. Both kinds remain discoverable through same-user global reads.
+
+Claude/ZCode native Markdown mirroring is optional (`native_memory_sync: false` disables it). It shares the official handoff/recovery mechanism, keys replacement to the exact project, client source and filename, verifies new chunks before replacing the prior mirror, and leaves the native file authoritative. Codex native memory files are not mirrored by this feature.
+
+OpenCode retains its official plugin lifecycle with local REST and scope adaptation, including synchronous write semantics and bounded client-side listing pages. Hermes retains the installed official provider and HTTP backend, with a guarded shared-scope patch that marks automatic prefetch correctly and rejects unknown host source shapes before writing. OpenClaw retains its official plugin and the local REST provider needed to reach the existing service; the official in-process OSS backend is a different connection mode. Successful interactive turns are captured in shared skills mode unless memory tools already handled that turn. The retained local Dream feature is manual by default: automatic consolidation requires explicit `skills.dream.auto=true`, and age alone never authorizes deleting durable historical records.
+
+
+A new active shared record can explicitly list prior memory IDs in `metadata.supersedes`. Those old records remain unchanged and manually searchable, but are excluded from automatic context. Expired, private, transient and other-user records cannot suppress the current user's shared history.

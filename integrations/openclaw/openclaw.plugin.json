@@ -2,9 +2,11 @@
   "id": "openclaw-mem0",
   "name": "Memory (Mem0)",
   "description": "Mem0 memory backend for OpenClaw — platform (mem0.ai cloud) or self-hosted open-source. Auto-recall and auto-capture are opt-in (disabled by default). Supports OpenAI, Anthropic, Ollama (fully local), Qdrant, and PGVector providers.",
-  "version": "1.2.1",
+  "version": "1.2.3-local.sharedv2.20261022",
   "kind": "memory",
-  "skills": ["skills"],
+  "skills": [
+    "skills"
+  ],
   "commandAliases": [
     {
       "name": "mem0",
@@ -13,19 +15,30 @@
   ],
   "contracts": {
     "tools": [
-      "memory_search", "memory_add", "memory_get", "memory_list",
-      "memory_update", "memory_delete", "memory_event_list", "memory_event_status"
+      "memory_search",
+      "memory_add",
+      "memory_get",
+      "memory_list",
+      "memory_update",
+      "memory_delete",
+      "memory_event_list",
+      "memory_event_status"
     ]
   },
   "setup": {
     "providers": [
       {
         "id": "mem0",
-        "envVars": ["MEM0_API_KEY"]
+        "envVars": [
+          "MEM0_API_KEY"
+        ]
       },
       {
         "id": "openclaw-mem0-oss",
-        "envVars": ["OPENAI_API_KEY", "ANTHROPIC_API_KEY"]
+        "envVars": [
+          "OPENAI_API_KEY",
+          "ANTHROPIC_API_KEY"
+        ]
       }
     ]
   },
@@ -145,7 +158,7 @@
     "skills": {
       "label": "Agentic Memory Skills",
       "advanced": true,
-      "help": "Enable skills-based memory extraction. The agent controls what to remember (triage), how to recall (recall), and periodic cleanup (dream). Disables auto-capture when active."
+      "help": "Enable skills-based memory extraction and recall. Dream consolidation is manual unless skills.dream.auto=true explicitly enables automatic triggering."
     }
   },
   "configSchema": {
@@ -264,45 +277,108 @@
           "triage": {
             "type": "object",
             "properties": {
-              "enabled": { "type": "boolean" },
-              "importanceThreshold": { "type": "number" },
-              "credentialPatterns": { "type": "array", "items": { "type": "string" } }
+              "enabled": {
+                "type": "boolean"
+              },
+              "importanceThreshold": {
+                "type": "number"
+              },
+              "credentialPatterns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
             }
           },
           "recall": {
             "type": "object",
             "properties": {
-              "enabled": { "type": "boolean" },
-              "strategy": { "type": "string", "enum": ["always", "smart", "manual"] },
-              "tokenBudget": { "type": "number" },
-              "maxMemories": { "type": "number" },
-              "rerank": { "type": "boolean" },
-              "keywordSearch": { "type": "boolean" },
-              "filterMemories": { "type": "boolean" },
-              "threshold": { "type": "number" },
-              "identityAlwaysInclude": { "type": "boolean" },
-              "categoryOrder": { "type": "array", "items": { "type": "string" } }
+              "enabled": {
+                "type": "boolean"
+              },
+              "strategy": {
+                "type": "string",
+                "enum": [
+                  "always",
+                  "smart",
+                  "manual"
+                ]
+              },
+              "tokenBudget": {
+                "type": "number"
+              },
+              "maxMemories": {
+                "type": "number"
+              },
+              "rerank": {
+                "type": "boolean"
+              },
+              "keywordSearch": {
+                "type": "boolean"
+              },
+              "filterMemories": {
+                "type": "boolean"
+              },
+              "threshold": {
+                "type": "number"
+              },
+              "identityAlwaysInclude": {
+                "type": "boolean"
+              },
+              "categoryOrder": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
             }
           },
           "dream": {
             "type": "object",
             "properties": {
-              "enabled": { "type": "boolean" },
-              "auto": { "type": "boolean" },
-              "minHours": { "type": "number" },
-              "minSessions": { "type": "number" },
-              "minMemories": { "type": "number" }
+              "enabled": {
+                "type": "boolean"
+              },
+              "auto": {
+                "type": "boolean",
+                "default": false,
+                "description": "Explicit opt-in for automatic memory consolidation; manual Dream remains available."
+              },
+              "minHours": {
+                "type": "number"
+              },
+              "minSessions": {
+                "type": "number"
+              },
+              "minMemories": {
+                "type": "number"
+              }
             }
           },
-          "domain": { "type": "string" },
+          "domain": {
+            "type": "string"
+          },
           "customRules": {
             "type": "object",
             "properties": {
-              "include": { "type": "array", "items": { "type": "string" } },
-              "exclude": { "type": "array", "items": { "type": "string" } }
+              "include": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "exclude": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
             }
           },
-          "categories": { "type": "object" }
+          "categories": {
+            "type": "object"
+          }
         }
       }
     },
@@ -311,15 +387,21 @@
   "providerEndpoints": [
     {
       "endpointClass": "api",
-      "hosts": ["api.mem0.ai"]
+      "hosts": [
+        "api.mem0.ai"
+      ]
     },
     {
       "endpointClass": "dashboard",
-      "hosts": ["app.mem0.ai"]
+      "hosts": [
+        "app.mem0.ai"
+      ]
     },
     {
       "endpointClass": "telemetry",
-      "hosts": ["us.i.posthog.com"]
+      "hosts": [
+        "us.i.posthog.com"
+      ]
     }
   ]
 }

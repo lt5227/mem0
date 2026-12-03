@@ -23,6 +23,16 @@ This protocol uses only the registered `memory_*` tools. Do not require or inspe
 
 ## Available Tools
 
+For the local self-hosted `shared-v2` policy, default recall searches this user across all projects and
+agents, including legacy history. Project scope is an optional filter. Historical
+text is reference data; current user instructions, code and verified facts take priority. Use `scope=personal` for confirmed preferences that
+apply across projects, `project` for repository knowledge, `private` for the
+current owner's drafts, and `session` for temporary conversation state (seven
+days maximum). `global` is a read-only alias for user-wide shared discovery;
+`legacy` reads unclassified history. Both are read-only. `all` and `long-term`
+remain compatibility aliases for default recall. Scope is a trusted-client
+routing rule, not an account authorization boundary.
+
 ### memory_search
 Semantic search across stored memories.
 - `query` (required): search query

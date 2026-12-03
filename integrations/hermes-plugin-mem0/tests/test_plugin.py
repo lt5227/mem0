@@ -15,6 +15,42 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture(autouse=True)
+def isolate_local_memory_state(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("MEM0_OUTBOX_DIR", str(tmp_path / "outbox"))
+    monkeypatch.setenv("MEM0_SCOPE_POLICY", "legacy")
+
+
+def test_shared_http_context_does_not_leak_between_tools(plugin, monkeypatch):
+    import httpx
+
+    backend_module = importlib.import_module(f"{plugin.__name__}._backend")
+    scope = importlib.import_module(f"{plugin.__name__}._shared_scope")
+    monkeypatch.setenv("MEM0_SCOPE_POLICY", "shared-v1")
+    monkeypatch.setenv("MEM0_PROJECT_ID", "repo")
+    seen = []
+
+    def respond(request):
+        seen.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={"results": []})
+
+    backend = backend_module.SelfHostedBackend("", "http://localhost", transport=httpx.MockTransport(respond))
+    backend._scope_session_id = "s1"
+    try:
+        with scope.tool_context({"scope": "private"}):
+            backend.search("fact", filters={"user_id": "lilei"})
+        backend.add([{"role": "user", "content": "fact"}], user_id="lilei", agent_id="hermes")
+        assert seen[0][0] == "/v1/shared-memory/search"
+        assert seen[0][1]["scope"] == "private"
+        assert seen[1][1]["scope"] == "auto"
+        assert seen[1][1]["source_client"] == "hermes"
+        assert seen[1][1]["project_id"] == "repo"
+        assert "agent_id" not in seen[1][1]
+    finally:
+        backend.close()
+
+
 @pytest.fixture
 def plugin(monkeypatch, tmp_path):
     def spawn(target, *, name):
@@ -90,8 +126,11 @@ def test_oss_setup_keeps_database_password_private(plugin, tmp_path, monkeypatch
     setup = importlib.import_module(f"{plugin.__name__}._setup")
     for name in ("_install_provider_deps", "_activate_provider", "_run_connectivity_checks"):
         monkeypatch.setattr(setup, name, Mock())
-    config = {"llm": {"provider": "openai", "config": {}}, "embedder": {"provider": "openai", "config": {}},
-              "vector_store": {"provider": "pgvector", "config": {"password": "test-password"}}}
+    config = {
+        "llm": {"provider": "openai", "config": {}},
+        "embedder": {"provider": "openai", "config": {}},
+        "vector_store": {"provider": "pgvector", "config": {"password": "test-password"}},
+    }
     setup._finish_oss(str(tmp_path), {}, config, {}, "existing-user", "hermes")
     path = tmp_path / "mem0.json"
     assert json.loads(path.read_text())["user_id"] == "existing-user"
@@ -143,7 +182,10 @@ def test_selfhosted_http_auth_and_tool_routes(plugin):
         assert json.loads(requests[-1].content) == {"text": "Prefers Rust"}
         client.delete("existing")
         assert [(r.method, r.url.path) for r in requests] == [
-            ("POST", "/memories"), ("POST", "/search"), ("PUT", "/memories/existing"), ("DELETE", "/memories/existing")
+            ("POST", "/memories"),
+            ("POST", "/search"),
+            ("PUT", "/memories/existing"),
+            ("DELETE", "/memories/existing"),
         ]
     finally:
         client.close()
@@ -185,7 +227,9 @@ def test_oss_embedder_never_uses_another_profiles_credentials(plugin, monkeypatc
     monkeypatch.setenv("OPENAI_API_KEY", "other-profile-key")
     monkeypatch.setenv("OPENAI_API_BASE", "https://other-profile.invalid/v1")
     secrets = {"OPENAI_API_KEY": scoped_key, "OPENAI_BASE_URL": "https://profile.invalid/v1"}
-    monkeypatch.setattr(sys.modules["agent.secret_scope"], "get_secret", lambda key, default="": secrets.get(key, default))
+    monkeypatch.setattr(
+        sys.modules["agent.secret_scope"], "get_secret", lambda key, default="": secrets.get(key, default)
+    )
     config = {
         "llm": {"provider": "ollama", "config": {}},
         "embedder": {"provider": "openai", "config": {}},
@@ -249,7 +293,9 @@ def test_direct_openai_llm_uses_scoped_credentials(plugin, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "should-be-ignored")
     monkeypatch.setenv("OPENAI_API_KEY", "env-key-should-be-ignored")
     secrets = {"OPENAI_API_KEY": "scoped-key", "OPENAI_API_BASE": "", "OPENAI_BASE_URL": ""}
-    monkeypatch.setattr(sys.modules["agent.secret_scope"], "get_secret", lambda key, default="": secrets.get(key, default))
+    monkeypatch.setattr(
+        sys.modules["agent.secret_scope"], "get_secret", lambda key, default="": secrets.get(key, default)
+    )
     llm_mod.DirectOpenAILLM({"api_key": "", "model": "gpt-5-mini"})
     call_kwargs = openai_mock.OpenAI.call_args.kwargs
     assert call_kwargs["api_key"] == "scoped-key"
@@ -284,3 +330,85 @@ def test_initialize_tolerates_non_numeric_sync_max_chars(plugin, monkeypatch):
     provider = plugin.Mem0MemoryProvider()
     provider.initialize("test-session")
     assert provider._sync_max_chars == plugin._SYNC_MSG_MAX_CHARS
+
+
+def test_explicit_project_selector_narrows_manual_search(plugin, monkeypatch):
+    scope = importlib.import_module(f"{plugin.__name__}._shared_scope")
+    monkeypatch.setenv("MEM0_SCOPE_POLICY", "shared-v2")
+    with scope.tool_context({"project_id": "selected-project"}):
+        path, request = scope.adapt_request(
+            object(), "POST", "/search", {"json": {"query": "fact", "filters": {"user_id": "test-user"}}}
+        )
+    assert path == "/v1/shared-memory/search"
+    assert request["json"]["scope"] == "project"
+    assert request["json"]["project_id"] == "selected-project"
+
+
+def test_durable_local_turns_are_not_dropped_while_previous_sync_is_running(plugin, monkeypatch, tmp_path):
+    durable = importlib.import_module(f"{plugin.__name__}._durable")
+    monkeypatch.setenv("MEM0_OUTBOX_DIR", str(tmp_path))
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def add(messages, **kwargs):
+        started.set()
+        release.wait(timeout=5)
+        calls.append(messages)
+
+    provider = types.SimpleNamespace(
+        _backend=types.SimpleNamespace(add=add),
+        _host="http://local-test",
+        _user_id="test-owner",
+        _agent_id="hermes",
+        _channel="cli",
+        _sync_lock=threading.Lock(),
+        _sync_thread=None,
+        _record_success=lambda: None,
+        _record_failure=lambda: None,
+    )
+    assert durable.queue(provider, "first confirmed convention", "first confirmed response", "session")
+    assert started.wait(timeout=3)
+    assert durable.queue(provider, "second confirmed convention", "second confirmed response", "session")
+    assert len(list(tmp_path.rglob("*.json"))) == 2
+    release.set()
+    provider._sync_thread.join(timeout=6)
+    assert len(calls) == 2
+    assert all(json.loads(path.read_text())["done"] for path in tmp_path.rglob("*.json"))
+
+
+def test_shutdown_detaches_once_without_putting_credentials_in_arguments(plugin, monkeypatch, tmp_path):
+    durable = importlib.import_module(f"{plugin.__name__}._durable")
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    def slow(messages, **kwargs):
+        entered.set()
+        release.wait(timeout=5)
+
+    provider = types.SimpleNamespace(
+        _backend=types.SimpleNamespace(add=slow),
+        _host="http://local-test",
+        _api_key="private-fixture-key",
+        _user_id="test-owner",
+        _agent_id="hermes",
+        _channel="cli",
+        _sync_lock=threading.Lock(),
+        _sync_thread=None,
+        _record_success=lambda: None,
+        _record_failure=lambda: None,
+    )
+    monkeypatch.setattr(durable.subprocess, "Popen", lambda *args, **kwargs: calls.append((args, kwargs)))
+    try:
+        durable.queue(provider, "confirmed convention", "confirmed answer", "s")
+        assert entered.wait(timeout=3)
+        durable.detach(provider)
+        durable.detach(provider)
+        assert len(calls) == 1
+        assert "private-fixture-key" not in str(calls[0])
+        configuration = provider._durable_directory / ".connection"
+        assert configuration.stat().st_mode & 0o777 == 0o600
+        assert json.loads(configuration.read_text())["api_key"] == "private-fixture-key"
+        assert any(not json.loads(path.read_text())["done"] for path in provider._durable_directory.glob("*.json"))
+    finally:
+        release.set()
+        provider._sync_thread.join(timeout=6)

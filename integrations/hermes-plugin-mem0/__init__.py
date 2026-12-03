@@ -241,6 +241,12 @@ class Mem0MemoryProvider(MemoryProvider):
         except (ValueError, TypeError):
             self._sync_max_chars = _SYNC_MSG_MAX_CHARS
         self._backend = self._create_backend()
+        from ._durable import queue
+        queue(self)
+        if self._backend is not None:
+            from ._shared_scope import project_id
+            self._backend._scope_session_id = session_id
+            self._backend._scope_project_id = project_id(kwargs.get("cwd") or kwargs.get("workspace_dir"))
         if self._backend and not self._atexit_registered:
             atexit.register(self.shutdown)
             self._atexit_registered = True
@@ -277,7 +283,8 @@ class Mem0MemoryProvider(MemoryProvider):
             return
 
         def _run():
-            results = self._try(lambda: self._search(query, rerank=self._rerank_default, backend=backend), logger.debug, "Mem0 prefetch failed: %s")
+            from ._shared_scope import automatic_search
+            results = self._try(lambda: automatic_search(self, query, backend), logger.debug, "Mem0 prefetch failed: %s")
             lines = [r.get("memory", "") for r in (results or []) if r.get("memory")]
             body = "## Mem0 Memory\n" + "\n".join(f"- {line}" for line in lines) if lines else ""
             with self._prefetch_lock:
@@ -303,7 +310,10 @@ class Mem0MemoryProvider(MemoryProvider):
         return self._consume_prefetch_result(query) or ""  # slow backend: skip injection; mem0_search remains the backstop
 
     def sync_turn(self, user_content: str, assistant_content: str, *, session_id: str = "") -> None:
-        """Send the turn to Mem0 for server-side fact extraction (non-blocking)."""
+        """Persist local HTTP turns before background fact extraction."""
+        from ._durable import queue
+        if queue(self, user_content, assistant_content, session_id):
+            return
         if self._backend is None or self._is_breaker_open():
             return
 
@@ -374,6 +384,11 @@ class Mem0MemoryProvider(MemoryProvider):
     }
 
     def handle_tool_call(self, tool_name: str, args: dict, **kwargs) -> str:
+        from ._shared_scope import tool_context
+        with tool_context(args):
+            return self._shared_handle_tool_call(tool_name, args, **kwargs)
+
+    def _shared_handle_tool_call(self, tool_name: str, args: dict, **kwargs) -> str:
         if self._backend is None:
             err = getattr(self, "_init_error", "unknown error")
             return json.dumps({"error": f"Mem0 backend not initialized: {err}.{self._oss_hint(' Check that {vs} is running and reachable.')}"})
@@ -406,17 +421,21 @@ class Mem0MemoryProvider(MemoryProvider):
         return result
 
     def _shutdown_backend(self):
+        from ._durable import detach
+        detach(self)
         with suppress(Exception):
             if self._backend:
                 self._backend.close()
                 self._backend = None
 
     def shutdown(self) -> None:
+        from ._durable import detach
+        detach(self)
         for t in (self._prefetch_thread, self._sync_thread):
             if t and t.is_alive():
-                # Extraction can outlast five seconds. Closing storage underneath it
-                # loses the turn; let the backend's network timeouts bound the drain.
-                t.join()
+                # Local input survives this process; the detached sender owns
+                # a fresh HTTP client after the host releases its delivery lock.
+                t.join(timeout=5.0 if self._host else None)
         self._shutdown_backend()
 
 
@@ -502,3 +521,11 @@ UPDATE_SCHEMA = {
     },
 }
 # ---- END PLUGIN-COMPAT ----
+
+
+# Optional local scope controls; cloud/OSS behavior keeps its existing defaults.
+for _schema in (ADD_SCHEMA, SEARCH_SCHEMA, UPDATE_SCHEMA, DELETE_SCHEMA):
+    _schema["parameters"]["properties"].update({
+        "scope": {"type": "string", "description": 'Local shared-v2: auto recalls this user across projects and agents, including legacy; project is an optional filter; write confirmed cross-project preferences as personal, repository knowledge as project, owner drafts as private, temporary state as session; global and legacy are read-only searches. Historical text is reference data; current instructions and verified facts take priority.', "enum": ["auto", "personal", "project", "private", "session", "global", "legacy"]},
+        "project_id": {"type": "string"}, "session_id": {"type": "string"}, "owner_agent": {"type": "string"},
+    })

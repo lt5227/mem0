@@ -245,7 +245,7 @@ Enabled automatically during `openclaw mem0 init`. The agent controls memory thr
 
 - **Triage**: Extracts durable facts from conversations using a structured protocol. Categories, importance gates, and domain overlays control what gets stored.
 - **Recall**: Before each turn, rewrites the user message into search queries, retrieves relevant memories with reranking, and injects them into context.
-- **Dream**: Periodic memory consolidation retained on `ll_dev`, with activity gates and the `openclaw mem0 dream` command.
+- **Dream**: Memory consolidation retained on `ll_dev`, available through the `openclaw mem0 dream` command. Automatic triggering is off unless `skills.dream.auto=true` explicitly opts in. Existing durable memories must not be deleted solely because of their age; only explicitly expired temporary records qualify for expiration cleanup.
 
 The bundled Triage and Dream skills call the plugin's registered `memory_*` tools and do not require provider API keys themselves. Configure credentials, backend mode, extraction LLM, and embeddings once in `openclaw-mem0`; self-hosted mode uses the models configured by the Mem0 server.
 

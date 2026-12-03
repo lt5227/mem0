@@ -1,3 +1,4 @@
+import {sharedScopeEnabled} from "../../agent-plugin-core/typescript/src/shared-scope.ts";
 import { Type } from "@sinclair/typebox";
 import type { MemoryItem } from "../types.ts";
 import type { ToolDeps } from "./index.ts";
@@ -13,7 +14,7 @@ export function createMemoryListTool(deps: ToolDeps) {
       userId: Type.Optional(Type.String({ description: "User ID (default: configured)" })),
       agentId: Type.Optional(Type.String({ description: "Agent ID namespace" })),
       scope: Type.Optional(
-        Type.Union([Type.Literal("session"), Type.Literal("long-term"), Type.Literal("all")], {
+        Type.Union([Type.Literal("session"), Type.Literal("long-term"), Type.Literal("all"), ...["auto", "personal", "project", "private", "global", "legacy"].map(value => Type.Literal(value))], {
           description: 'Scope: "all" (default), "session", or "long-term"',
         }),
       ),
@@ -30,7 +31,9 @@ export function createMemoryListTool(deps: ToolDeps) {
         const uid = resolveUserId({ agentId, userId });
         const currentSessionId = getCurrentSessionId();
 
-        if (scope === "session") {
+        if (sharedScopeEnabled() && deps.cfg.mode === "self-hosted") {
+          memories = await provider.getAll({user_id: uid, scope: scope === "all" || scope === "long-term" ? "auto" : scope});
+        } else if (scope === "session") {
           if (currentSessionId) memories = await provider.getAll({ user_id: uid, run_id: currentSessionId, source: "OPENCLAW" });
         } else if (scope === "long-term") {
           memories = await provider.getAll({ user_id: uid, source: "OPENCLAW" });

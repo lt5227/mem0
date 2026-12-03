@@ -9,6 +9,7 @@ export function createMemoryGetTool(deps: ToolDeps) {
     label: "Memory Get",
     description: "Fetch one memory by its exact ID (e.g. an ID returned by memory_search or memory_list) to read its full content and metadata.",
     parameters: Type.Object({
+      scope: Type.Optional(Type.String({description: "Local shared-v1: auto, personal, project, private, session; global/legacy are read-only"})),
       memoryId: Type.String({ description: "The memory ID to retrieve" }),
     }),
 

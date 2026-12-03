@@ -8,6 +8,7 @@ import os
 import sys
 from typing import Any
 
+import local_backend
 import telemetry
 from memory_core import (
     CODING_MEMORY_CATEGORY_NAMES,
@@ -21,7 +22,8 @@ from memory_core import (
 PROTOCOL_VERSION = "2024-11-05"
 TOOL_NAME = "search_memories"
 TOOL_DESCRIPTION = (
-    "Search memories from earlier work in this repository. Use it before "
+    "Search memories from earlier work. Self-hosted defaults to the current user's "
+    "shared memories across projects and agents; project filters are optional. Use it before "
     "repeating investigation or when earlier decisions, fixes, commands, or "
     "results may help."
 )
@@ -49,9 +51,10 @@ TOOL_SCHEMA = {
             "type": "string",
             "enum": list(SEARCH_SCOPES),
             "description": (
-                "Which memories to search. 'repo' (default) is the whole repository's "
-                "shared memory plus your own preferences, 'dir' narrows the shared "
-                "part to the current directory, 'mine' is your preferences alone."
+                "Which memories to search. Self-hosted defaults to 'global' (this user's "
+                "shared memories across projects/agents); Platform defaults to 'repo'. "
+                "'repo' explicitly selects this project, 'dir' its current directory, "
+                "and 'mine' personal preferences. Global never means all users."
             ),
         },
         "run_id": {
@@ -60,6 +63,15 @@ TOOL_SCHEMA = {
             "description": (
                 "Optional coding-agent session ID. With any scope, restricts results to memories "
                 "saved in that session. Omit to recall memories across sessions."
+            ),
+        },
+        "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "description": (
+                "Self-hosted only: explicitly search another project ID for the same user. "
+                "This selects that project even when the default scope is global. Omit for global recall."
             ),
         },
     },
@@ -78,7 +90,7 @@ def _validate_arguments(
     if not isinstance(arguments, dict):
         raise ToolInputError("Search arguments must be an object.")
 
-    unknown = set(arguments) - {"query", "top_k", "category", "scope", "run_id"}
+    unknown = set(arguments) - {"query", "top_k", "category", "scope", "run_id", "project_id"}
     if unknown:
         raise ToolInputError(f"Unknown search argument: {sorted(unknown)[0]}")
 
@@ -109,11 +121,21 @@ def _validate_arguments(
             raise ToolInputError("run_id must be a non-empty string.")
         run_id = run_id.strip()
 
+    project_id = arguments.get("project_id")
+    if project_id is not None:
+        if not isinstance(project_id, str) or not project_id.strip() or "*" in project_id or len(project_id) > 512 or any(
+            ord(char) < 32 for char in project_id
+        ):
+            raise ToolInputError("project_id must be a non-empty, non-wildcard identifier of at most 512 characters.")
+        if not local_backend.enabled():
+            raise ToolInputError("project_id is supported only by the self-hosted transport.")
+
     return query, top_k, category, scope, run_id
 
 
 def call_search_memories(arguments: Any, cwd: str | None = None) -> str:
     query, top_k, category, scope, run_id = _validate_arguments(arguments)
+    local_options = {"project_id": arguments["project_id"].strip()} if arguments.get("project_id") is not None else {}
     repo = resolve_repo(cwd or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
     result = search_memories(
         None,
@@ -125,6 +147,7 @@ def call_search_memories(arguments: Any, cwd: str | None = None) -> str:
         scope=scope,
         run_id=run_id,
         operation="mcp-search",
+        **local_options,
     )
     return format_search_result(result)
 

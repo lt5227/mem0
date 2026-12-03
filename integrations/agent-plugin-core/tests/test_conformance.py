@@ -12,7 +12,7 @@ from conformance.run import _command_check  # noqa: E402
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 RUNNER = PLUGIN_ROOT / "conformance" / "run.py"
-PYTHON_HOSTS = {"claude-code", "cursor", "codex", "kimi", "antigravity"}
+PYTHON_HOSTS = {"claude-code", "cursor", "codex", "kimi", "antigravity", "zcode"}
 
 
 def test_python_bundle_conformance_builds_every_host(tmp_path: Path) -> None:

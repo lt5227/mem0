@@ -8,14 +8,19 @@
   "homepage": "https://docs.mem0.ai/integrations/claude-code",
   "repository": "https://github.com/mem0ai/mem0",
   "license": "Apache-2.0",
-  "keywords": ["memory", "coding-agents", "continual-learning", "token-efficiency"],
+  "keywords": [
+    "memory",
+    "coding-agents",
+    "continual-learning",
+    "token-efficiency"
+  ],
   "userConfig": {
     "api_key": {
       "type": "string",
       "title": "Mem0 API Key",
-      "description": "Mem0 Platform API key used to create and search memories.",
+      "description": "Platform key or self-hosted API key; leave empty to inherit the environment or shared local settings.",
       "sensitive": true,
-      "required": true
+      "required": false
     },
     "user_id": {
       "type": "string",
@@ -44,8 +49,29 @@
     "search_scope": {
       "type": "string",
       "title": "Default search scope",
-      "description": "How wide every search runs by default. 'repo' is the whole repository's shared memory plus your own preferences, 'dir' narrows the shared memory to the directory you are working in, and 'mine' is your preferences alone.",
-      "default": "repo",
+      "description": "Leave empty for the backend default: repo on Platform; global for the same user on the local service. Local project filtering is optional.",
+      "default": "",
+      "required": false
+    },
+    "mode": {
+      "type": "string",
+      "title": "Mem0 backend mode",
+      "description": "platform or self-hosted; leave empty to inherit ~/.mem0/settings.json.",
+      "default": "",
+      "required": false
+    },
+    "api_url": {
+      "type": "string",
+      "title": "Mem0 service URL",
+      "description": "Self-hosted HTTP base URL; leave empty to inherit shared settings.",
+      "default": "",
+      "required": false
+    },
+    "native_memory_sync": {
+      "type": "string",
+      "title": "Mirror native Markdown memory",
+      "description": "In self-hosted mode mirror native Markdown writes; true or false. Leave empty to inherit shared settings.",
+      "default": "",
       "required": false
     }
   }

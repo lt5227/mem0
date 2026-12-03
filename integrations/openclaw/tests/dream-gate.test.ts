@@ -23,7 +23,18 @@ import {
   releaseDreamLock,
   recordDreamCompletion,
   getDreamState,
+  isAutoDreamEnabled,
 } from "../dream-gate.ts";
+
+describe("automatic consolidation consent", () => {
+  it("requires an explicit auto=true and respects the master switch", () => {
+    expect(isAutoDreamEnabled()).toBe(false);
+    expect(isAutoDreamEnabled({ enabled: true })).toBe(false);
+    expect(isAutoDreamEnabled({ auto: false })).toBe(false);
+    expect(isAutoDreamEnabled({ auto: true })).toBe(true);
+    expect(isAutoDreamEnabled({ enabled: false, auto: true })).toBe(false);
+  });
+});
 
 // ---------------------------------------------------------------------------
 // Helpers

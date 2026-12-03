@@ -13,6 +13,7 @@ export function createMemoryAddTool(deps: ToolDeps) {
     label: "Memory Add",
     description: "Save important information to long-term memory via Mem0. Do this proactively, without being asked, whenever the user shares a preference, fact, decision, rule, or anything worth recalling in future sessions. Group related facts under one category.",
     parameters: Type.Object({
+      scope: Type.Optional(Type.String({description: "Local shared-v1: auto, personal, project, private, session; global/legacy are read-only"})),
       text: Type.Optional(Type.String({ description: "Single fact to remember" })),
       facts: Type.Optional(Type.Array(Type.String(), { description: "Array of facts to store. ALL must share the same category." })),
       category: Type.Optional(Type.String({ description: 'Category: "identity", "preference", "decision", "rule", "project", "configuration", "technical", "relationship"' })),
