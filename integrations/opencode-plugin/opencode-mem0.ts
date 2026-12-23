@@ -5,7 +5,7 @@ import { resolveToolScope } from "../agent-plugin-core/typescript/src/scoping.ts
 // (add / search / manage) via the Mem0 platform, wired through OpenCode plugin hooks.
 // Memory operations are exposed as native OpenCode tools backed by the mem0ai SDK
 // (no MCP server required).
-import type {Plugin} from "@opencode-ai/plugin";
+import type {Hooks, PluginInput} from "@opencode-ai/plugin";
 import {tool} from "@opencode-ai/plugin";
 import {userInfo} from "os";
 import {basename, resolve, dirname} from "path";
@@ -32,8 +32,8 @@ async function getUserId(configuredUserId?: string): Promise<string> {
   return process.env.USER || process.env.USERNAME || "unknown";
 }
 
-async function getProjectId($: any): Promise<string> {
-  if (sharedScopeEnabled()) return sharedProject() || "";
+async function getProjectId($: any, directory?: string): Promise<string> {
+  if (sharedScopeEnabled()) return sharedProject(directory) || "";
   if (process.env.MEM0_APP_ID) return process.env.MEM0_APP_ID;
   // Prefer the git remote's owner/repo — stable across clones, worktrees, and
   // sub-directories (handles https + ssh, incl. custom host aliases).
@@ -78,7 +78,7 @@ function generateSessionId(): string {
 /** Read & parse `~/.mem0/settings.json`, returning {} when missing/invalid. */
 function loadSettings(): Record<string, unknown> {
   try {
-    const settingsPath = join(homedir(), ".mem0", "settings.json");
+    const settingsPath = join(process.env.HOME || homedir(), ".mem0", "settings.json");
     if (!existsSync(settingsPath)) return {};
     return JSON.parse(readFileSync(settingsPath, "utf8"));
   } catch {
@@ -236,7 +236,18 @@ function extractUserText(input: any, output: any): string {
   return "";
 }
 
-const Mem0Plugin: Plugin = async (ctx) => {
+type CompletedTurn = {id: string; user: string; assistant: string};
+type Host = {
+  directory?: string;
+  $: PluginInput["$"] | ((strings: TemplateStringsArray) => unknown);
+  client?: PluginInput["client"];
+  // V2 exposes the active context instead of the V1 session.messages endpoint.
+  currentTurn?: (sessionID: string) => Promise<CompletedTurn | undefined>;
+  activeSession?: () => string | undefined;
+  releaseTurn?: (sessionID: string) => void;
+};
+
+const Mem0Plugin = async (ctx: Host): Promise<Hooks> => {
   const {$, client} = ctx;
 
   const apiKey = resolveApiKey(process.env, process.env.HOME || process.env.USERPROFILE || homedir());
@@ -244,7 +255,7 @@ const Mem0Plugin: Plugin = async (ctx) => {
 
   if (backendSettings.mode === "platform" && !apiKey) {
     try {
-      await client.app.log({
+      await client?.app.log({
         body: {
           service: "mem0",
           level: "error",
@@ -261,16 +272,32 @@ const Mem0Plugin: Plugin = async (ctx) => {
   const mem0: any = backendSettings.mode === "self-hosted"
     ? new SelfHostedMemoryClient(backendSettings.apiUrl!, userId, apiKey)
     : new (await import("mem0ai")).MemoryClient({apiKey});
-  const appId = await getProjectId($);
+  const appId = await getProjectId($, ctx.directory);
   const delivery = new DurableDelivery<{messages: Array<{role: string; content: string}>; options: Record<string, unknown>}>(
-    join(process.env.MEM0_OUTBOX_DIR || join(homedir(), ".mem0", "outbox"), "opencode",
+    join(process.env.MEM0_OUTBOX_DIR || join(process.env.HOME || homedir(), ".mem0", "outbox"), "opencode",
       createHash("sha256").update(`${backendSettings.apiUrl}:${userId}`).digest("hex").slice(0,16)),
     job => withSharedContext({project_id: appId, sessionKey: job.options.run_id}, () => mem0.add(job.messages, job.options)),
   );
   if (loadSettings().auto_save !== false) void delivery.drain();
   const sessionContexts = new Map<string, string>();
   async function captureSession(id: string) {
-    if (loadSettings().auto_save === false) return;
+    if (loadSettings().auto_save === false) {
+      sessionContexts.delete(id);
+      ctx.releaseTurn?.(id);
+      return;
+    }
+    if (ctx.currentTurn) {
+      const turn = await ctx.currentTurn(id);
+      if (turn) {
+        await enqueueTurn(id, turn);
+        ctx.releaseTurn?.(id);
+        // The local receipt is durable. Do not delay OpenCode idle on network retries.
+        void delivery.drain().catch(() => console.warn("[mem0] Delivery deferred"));
+      }
+      sessionContexts.delete(id);
+      return;
+    }
+    if (!client) return;
     const response = await client.session.messages({path: {id}});
     const messages = (response.data || []) as Array<{info: {id: string; role: string; parentID?: string; time?: {completed?: number}}; parts: Array<{type: string; text?: string; synthetic?: boolean}>}>;
     for (const message of messages) {
@@ -278,20 +305,29 @@ const Mem0Plugin: Plugin = async (ctx) => {
       const parent = messages.find(candidate => candidate.info.id === message.info.parentID && candidate.info.role === "user");
       if (!parent) continue;
       const text = (value: typeof message) => value.parts.filter(part => part.type === "text" && !part.synthetic)
-        .map(part => part.text || "").join("\n").replace(/<mem0-relevant-memories>[\s\S]*?<\/mem0-relevant-memories>/g, "");
-      const conversation = lifecycle.prepareConversation([{role: "user", content: text(parent)}, {role: "assistant", content: text(message)}]);
-      if (conversation.length !== 2) continue;
-      delivery.enqueue(`${userId}:${appId}:${id}:${message.info.id}`, {messages: conversation,
-        options: {user_id: userId, app_id: appId, run_id: id, scope: "auto", infer: true,
-          metadata: {type: "task_learning", source: "opencode", session_id: id, branch: await getBranch($)}}});
+        .map(part => part.text || "").join("\n");
+      await enqueueTurn(id, {id: message.info.id, user: text(parent), assistant: text(message)});
     }
     await delivery.drain();
+  }
+
+  async function enqueueTurn(id: string, turn: CompletedTurn) {
+    const clean = (text: string) => text.replace(/<mem0-relevant-memories>[\s\S]*?<\/mem0-relevant-memories>/g, "");
+    const conversation = lifecycle.prepareConversation([
+      {role: "user", content: clean(turn.user)}, {role: "assistant", content: clean(turn.assistant)},
+    ]);
+    if (conversation.length !== 2) return;
+    delivery.enqueue(`${userId}:${appId}:${id}:${turn.id}`, {messages: conversation,
+      options: {user_id: userId, app_id: appId, run_id: id, scope: "auto", infer: true,
+        metadata: {type: "task_learning", source: "opencode", session_id: id, branch: await getBranch($)}}});
   }
 
   const branch = await getBranch($);
   const stats = {adds: 0, searches: 0, messages: 0};
   const sessionId = generateSessionId();
-  if (mem0 instanceof SelfHostedMemoryClient) mem0.sharedContext = {project_id: appId, sessionKey: sessionId};
+  if (mem0 instanceof SelfHostedMemoryClient) mem0.sharedContext = {
+    project_id: appId, get sessionKey() { return ctx.activeSession?.() ?? sessionId; },
+  };
   const globalSearch = sharedScopeEnabled() ? false : loadGlobalSearch();
   const lifecycle = createMemoryLifecycle();
   lifecycle.beginSession();
@@ -315,7 +351,7 @@ const Mem0Plugin: Plugin = async (ctx) => {
     );
   };
   try {
-    process.on("beforeExit", emitSessionStop);
+    if (!ctx.currentTurn) process.on("beforeExit", emitSessionStop);
   } catch {
   }
 
@@ -374,19 +410,30 @@ Identity context (resolved at plugin startup):
   }
 
   return {
+    dispose: async () => {
+      process.off("beforeExit", emitSessionStop);
+      sessionContexts.clear();
+    },
     event: async ({event}) => {
       if (event.type === "session.idle") await captureSession(event.properties.sessionID);
     },
     "chat.message": async (input, output) => {
       if (!sharedScopeEnabled()) return chatMessageHook(input, output);
+      sessionContexts.delete(input.sessionID);
       const text = lifecycle.prepareUserText(extractUserText(input, output));
       if (text.length < 6 || loadSettings().auto_search === false) return;
+      // V2 rebuilds the request on every turn. A prior session must not consume
+      // another session's recall candidates through the V1 seen-ID set.
+      const recall = ctx.currentTurn ? createMemoryLifecycle() : lifecycle;
       const recalled = await withSharedContext({project_id: appId, sessionKey: input.sessionID}, () =>
-        lifecycle.recall(text, true, query => mem0.search(query, {automatic: true, filters: {user_id: userId}, topK: 5})));
+        recall.recall(text, true, query => mem0.search(query, {automatic: true, filters: {user_id: userId}, topK: 5})));
       sessionContexts.set(input.sessionID, recalled);
     },
     "experimental.chat.system.transform": async (input, output) => {
-      if (!sharedScopeEnabled()) return;
+      if (!sharedScopeEnabled()) {
+        if (ctx.currentTurn && systemContext.length) output.system.push(systemContext.join("\n\n"));
+        return;
+      }
       const recalled = sessionContexts.get(input.sessionID || "");
       if (recalled) output.system.push(recalled);
     },
@@ -452,7 +499,7 @@ Identity context (resolved at plugin startup):
           if (meta.confidence === undefined) meta.confidence = 0.7;
           if (!meta.source) meta.source = "opencode";
           if (!meta.type) meta.type = "task_learning";
-          if (!meta.session_id) meta.session_id = sessionId;
+          if (!meta.session_id) meta.session_id = ctx.activeSession?.() ?? sessionId;
           if (!meta.files) meta.files = ["*"];
           if (!meta.branch) meta.branch = branch;
 
@@ -734,7 +781,7 @@ Identity context (resolved at plugin startup):
         }
       } catch (err: any) {
         try {
-          await client.app.log({
+          await client?.app.log({
             body: {
               service: "mem0",
               level: "error",
