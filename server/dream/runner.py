@@ -269,29 +269,43 @@ def _update_run(run_id: uuid.UUID, stats: dict[str, Any], status: str | None = N
 
 def _judge_all(run_id: uuid.UUID, memory_ids: list[str], config: DreamConfig, auto: bool | None) -> None:
     totals: Counter = Counter()
-    failures, saved, error = 0, time.monotonic(), None
+    done, failures, saved, error = 0, 0, time.monotonic(), None
+    halt, counting = threading.Event(), threading.Lock()
+
+    def work(memory_id: str) -> Counter | None:
+        # The workers count the failures themselves. The thread that collects the results can
+        # fall behind, and would then let many more calls to a broken model start.
+        nonlocal failures, error
+        if halt.is_set():
+            return None
+        try:
+            outcome = process(memory_id, config, auto=auto, run_id=run_id)
+        except Exception:
+            logging.exception("Dream could not save the check of a memory")
+            outcome = Counter(failed=1)
+        with counting:
+            failures = failures + 1 if outcome["failed"] else 0
+            if failures >= MAX_FAILURES_IN_A_ROW and not halt.is_set():
+                error = f"Stopped after {failures} failures in a row. Check the LLM and embedder settings."
+                halt.set()
+        return outcome
+
     pool = ThreadPoolExecutor(max_workers=config.concurrency, thread_name_prefix="dream-run")
     try:
-        futures = [pool.submit(process, memory_id, config, auto=auto, run_id=run_id) for memory_id in memory_ids]
-        for done, future in enumerate(as_completed(futures), start=1):
-            try:
-                outcome = future.result()
-            except Exception:
-                logging.exception("Dream could not save the check of a memory")
-                outcome = Counter(failed=1)
+        for future in as_completed([pool.submit(work, memory_id) for memory_id in memory_ids]):
+            outcome = future.result()
+            if outcome is None:
+                continue
+            done += 1
             totals.update(outcome)
-            failures = failures + 1 if outcome["failed"] else 0
-            if failures >= MAX_FAILURES_IN_A_ROW:
-                error = f"Stopped after {failures} failures in a row. Check the LLM and embedder settings."
-                break
             if time.monotonic() - saved > 3:
                 saved = time.monotonic()
                 if not _update_run(run_id, {**totals, "done": done}):
-                    break
-        _update_run(run_id, {**totals, "done": sum(future.done() for future in futures)})
+                    halt.set()
     finally:
+        halt.set()
         pool.shutdown(wait=True, cancel_futures=True)
-    _update_run(run_id, {}, "failed" if error else "succeeded", error)
+    _update_run(run_id, {**totals, "done": done}, "failed" if error else "succeeded", error)
 
 
 def _all_rows(user_id: str | None = None, bucket: str | None = None) -> list[dict[str, Any]]:

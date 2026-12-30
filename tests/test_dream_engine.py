@@ -1,9 +1,12 @@
 """Dream end to end against an in-memory vector store and a scripted model."""
 
+import itertools
 import json
 import sys
 import threading
+import time
 import uuid
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -486,14 +489,48 @@ def test_a_run_that_died_with_its_process_is_closed(world):
     assert finished(dead).status == "interrupted"
 
 
-def test_a_failing_model_stops_the_run_and_the_sweep_retries_a_few_times(world, monkeypatch):
+@pytest.mark.parametrize("concurrency", [1, 4])
+def test_a_failing_model_stops_the_run_at_once(world, monkeypatch, concurrency):
+    monkeypatch.setattr(runner, "MAX_FAILURES_IN_A_ROW", 3)
+    for number in range(20):
+        put(world.memory, f"m{number}", f"m{number}", age=1)
+    world.llm.replies[judge.JUDGE_PROMPT] = "no"
+    save_config({"concurrency": concurrency})
+    run = finished(runner.start_backfill())
+    assert run.status == "failed" and "3 failures in a row" in run.error
+    # Only calls that were already under way may still finish.
+    assert 3 <= run.stats["failed"] == run.stats["done"] <= 3 + concurrency - 1
+    with db.SessionLocal() as session:
+        assert len(session.scalars(select(DreamCheck)).all()) == run.stats["done"]
+
+
+def test_a_cancelled_run_leaves_the_rest_unjudged(world, monkeypatch):
+    ticks = itertools.count(step=10)  # Every look at the clock finds that it is time to save the progress.
+    monkeypatch.setattr(runner, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    for number in range(100):
+        put(world.memory, f"m{number}", f"m{number}", age=1)
+
+    def process(memory_id, config, *, auto, run_id):
+        with db.SessionLocal() as session:
+            session.get(DreamRun, run_id).status = "cancelling"
+            session.commit()
+        time.sleep(0.05)
+        return Counter(judged=1)
+
+    monkeypatch.setattr(runner, "process", process)
+    save_config({"concurrency": 1})
+    run = finished(runner.start_backfill())
+    assert run.status == "cancelled" and run.error is None
+    assert 1 <= run.stats["judged"] == run.stats["done"] < 100
+
+
+def test_the_sweep_retries_a_failed_memory_a_few_times(world, monkeypatch):
     monkeypatch.setattr(runner, "MAX_FAILURES_IN_A_ROW", 3)
     for number in range(8):
         put(world.memory, f"m{number}", f"m{number}", age=1)
     world.llm.replies[judge.JUDGE_PROMPT] = "no"
     save_config({"concurrency": 1})
-    run = finished(runner.start_backfill())
-    assert run.status == "failed" and "3 failures in a row" in run.error and run.stats["failed"] == 3
+    finished(runner.start_backfill())
     with db.SessionLocal() as session:
         for check in session.scalars(select(DreamCheck)):
             check.attempts = runner.MAX_ATTEMPTS
@@ -501,7 +538,7 @@ def test_a_failing_model_stops_the_run_and_the_sweep_retries_a_few_times(world, 
     waiting = runner.unchecked(
         [memory_store.serialize_memory(item) for item in world.memory.vector_store.rows.values()]
     )
-    assert 4 <= len(waiting) <= 5
+    assert len(waiting) == 5
 
 
 def test_the_sweep_judges_new_memories_that_were_missed(world):
