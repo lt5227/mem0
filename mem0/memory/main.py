@@ -10,7 +10,7 @@ import uuid
 import warnings
 from copy import deepcopy
 from datetime import date, datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from pydantic import ValidationError
 
@@ -450,6 +450,26 @@ def _payload_is_expired(payload: Optional[Dict[str, Any]]) -> bool:
         return date.fromisoformat(str(expiration_date)) < datetime.now(timezone.utc).date()
     except ValueError:
         return False
+
+
+# How many stored memories the add pipeline compares new messages with, and how
+# many it reads to still have that many after inactive ones are dropped.
+ADD_CONTEXT_LIMIT = 10
+ADD_CONTEXT_FETCH = 30
+
+
+def _active_context(rows: List[Any], limit: int = ADD_CONTEXT_LIMIT) -> List[Any]:
+    """Drop memories that reads hide: expired, or marked superseded or merged.
+
+    They must not reach the extraction prompt or the hash dedup. Otherwise a fact
+    that becomes true again looks already known and is never stored.
+    """
+    return [
+        row
+        for row in rows
+        if not _payload_is_expired(row.payload)
+        and (row.payload or {}).get("lifecycle_state") not in ("superseded", "merged")
+    ][:limit]
 
 
 setup_config()
@@ -926,11 +946,13 @@ class Memory(MemoryBase):
         # Phase 1: Existing memory retrieval
         search_filters = {k: v for k, v in filters.items() if k in ("user_id", "agent_id", "run_id") and v}
         query_embedding = self.embedding_model.embed(parsed_messages, "search")
-        existing_results = self.vector_store.search(
-            query=parsed_messages,
-            vectors=query_embedding,
-            top_k=10,
-            filters=search_filters,
+        existing_results = _active_context(
+            self.vector_store.search(
+                query=parsed_messages,
+                vectors=query_embedding,
+                top_k=ADD_CONTEXT_FETCH,
+                filters=search_filters,
+            )
         )
 
         # Map UUIDs to integers (anti-hallucination)
@@ -2610,12 +2632,14 @@ class AsyncMemory(MemoryBase):
         # Phase 1: Existing memory retrieval
         search_filters = {k: v for k, v in effective_filters.items() if k in ("user_id", "agent_id", "run_id") and v}
         query_embedding = await asyncio.to_thread(self.embedding_model.embed, parsed_messages, "search")
-        existing_results = await asyncio.to_thread(
-            self.vector_store.search,
-            query=parsed_messages,
-            vectors=query_embedding,
-            top_k=10,
-            filters=search_filters,
+        existing_results = _active_context(
+            await asyncio.to_thread(
+                self.vector_store.search,
+                query=parsed_messages,
+                vectors=query_embedding,
+                top_k=ADD_CONTEXT_FETCH,
+                filters=search_filters,
+            )
         )
 
         # Map UUIDs to integers (anti-hallucination)
