@@ -9,6 +9,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from mem0 import Memory
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 from routers import shared_memory as api  # noqa: E402
 
@@ -68,6 +70,25 @@ def test_http_write_keeps_session_only_as_provenance(client):
     assert response.status_code == 200
     assert memory.add.call_args.kwargs["agent_id"] == "project:repo"
     assert "run_id" not in memory.add.call_args.kwargs
+
+
+def test_an_unparseable_extraction_is_reported_instead_of_an_empty_success(client, monkeypatch):
+    http, _ = client
+    for factory in ("EmbedderFactory", "VectorStoreFactory", "LlmFactory"):
+        monkeypatch.setattr(f"mem0.utils.factory.{factory}.create", Mock())
+    monkeypatch.setattr("mem0.memory.main.SQLiteManager", Mock())
+    monkeypatch.setattr("mem0.memory.main.MEM0_TELEMETRY", False)
+    memory = Memory()
+    memory.vector_store.search.return_value = []
+    memory.db.get_last_messages.return_value = []
+    memory.llm.generate_response.return_value = '{"memory": [{"text": "cut off'
+    monkeypatch.setattr(api, "get_memory_instance", lambda: memory)
+
+    response = http.post("/v1/shared-memory/memories",
+                         json={**CONTEXT, "messages": [{"role": "user", "content": "fact"}]})
+
+    assert response.status_code == 502
+    api.dispatch_webhook_event.assert_not_called()
 
 
 def test_capture_prompt_uses_the_official_sdk_extraction_boundary(client):

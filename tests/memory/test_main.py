@@ -56,30 +56,28 @@ class TestAddToVectorStoreErrors:
         mocker.patch("mem0.memory.main.capture_event")
 
         # Execute
-        with caplog.at_level(logging.ERROR):
-            result = mock_memory._add_to_vector_store(
+        with caplog.at_level(logging.ERROR), pytest.raises(LLMError):
+            mock_memory._add_to_vector_store(
                 messages=[{"role": "user", "content": "test"}], metadata={}, filters={}, infer=True
             )
 
-        # Verify — v3 single-pass pipeline makes 1 LLM call, returns [] on parse error
-        assert mock_memory.llm.generate_response.call_count == 1
-        assert result == []
+        # Verify — the call is repeated once, then the parse error is reported
+        assert mock_memory.llm.generate_response.call_count == 2
         assert any("Error parsing extraction response" in record.message for record in caplog.records), "Expected error message not found in logs"
 
     def test_empty_llm_response_memory_actions(self, mock_memory, caplog):
-        """Test empty response from LLM during memory actions (v3: single-pass, 1 LLM call)"""
-        # Setup — v3 pipeline does a single LLM call that returns empty/invalid response
+        """Test empty response from LLM during extraction: no answer is not an empty result"""
+        # Setup
         mock_memory.llm.generate_response.return_value = ""
 
         # Execute
-        with caplog.at_level(logging.WARNING):
-            result = mock_memory._add_to_vector_store(
+        with caplog.at_level(logging.WARNING), pytest.raises(LLMError):
+            mock_memory._add_to_vector_store(
                 messages=[{"role": "user", "content": "test"}], metadata={}, filters={}, infer=True
             )
 
-        # Verify — v3 only makes 1 LLM call (no separate merge step)
-        assert mock_memory.llm.generate_response.call_count == 1
-        assert result == []  # Should return empty list when no memories processed
+        # Verify — the call is repeated once, then the empty response is reported
+        assert mock_memory.llm.generate_response.call_count == 2
 
     def test_llm_extraction_exception_is_reraised(self, mocker, mock_memory):
         """A provider error during fact extraction must propagate, not be swallowed.
@@ -267,29 +265,27 @@ class TestAsyncAddToVectorStoreErrors:
         mock_async_memory.llm.generate_response.return_value = "invalid json"
         mocker.patch("mem0.memory.main.capture_event")
 
-        with caplog.at_level(logging.ERROR):
-            result = await mock_async_memory._add_to_vector_store(
+        with caplog.at_level(logging.ERROR), pytest.raises(LLMError):
+            await mock_async_memory._add_to_vector_store(
                 messages=[{"role": "user", "content": "test"}], metadata={}, effective_filters={}, infer=True
             )
-        assert mock_async_memory.llm.generate_response.call_count == 1
-        assert result == []
+        assert mock_async_memory.llm.generate_response.call_count == 2
         assert any("Error parsing extraction response" in record.message for record in caplog.records), "Expected error message not found in logs"
 
     @pytest.mark.asyncio
     async def test_async_empty_llm_response_memory_actions(self, mock_async_memory, caplog, mocker):
-        """Test empty response in AsyncMemory._add_to_vector_store (v3: single-pass, 1 LLM call)"""
+        """Test empty response from LLM during extraction (async): no answer is not an empty result"""
         mocker.patch("mem0.utils.factory.EmbedderFactory.create", return_value=MagicMock())
         mock_async_memory.llm.generate_response.return_value = ""
         mock_capture_event = mocker.MagicMock()
         mocker.patch("mem0.memory.main.capture_event", mock_capture_event)
 
-        with caplog.at_level(logging.WARNING):
-            result = await mock_async_memory._add_to_vector_store(
+        with caplog.at_level(logging.WARNING), pytest.raises(LLMError):
+            await mock_async_memory._add_to_vector_store(
                 messages=[{"role": "user", "content": "test"}], metadata={}, effective_filters={}, infer=True
             )
 
-        assert result == []
-        assert mock_async_memory.llm.generate_response.call_count == 1
+        assert mock_async_memory.llm.generate_response.call_count == 2
 
     @pytest.mark.asyncio
     async def test_async_llm_extraction_exception_is_reraised(self, mock_async_memory, mocker):

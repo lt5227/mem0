@@ -472,6 +472,30 @@ def _active_context(rows: List[Any], limit: int = ADD_CONTEXT_LIMIT) -> List[Any
     ][:limit]
 
 
+# How many times the add pipeline asks for an extraction before it reports a
+# reply that cannot be parsed as a failure.
+EXTRACTION_ATTEMPTS = 2
+
+
+def _parse_extraction_response(response: Any) -> List[Dict[str, Any]]:
+    """Return the memories in an extraction reply, or raise if the reply is unusable.
+
+    An empty reply counts as unusable. The prompt asks for ``{"memory": []}`` when
+    nothing is worth storing, and providers return ``""`` or ``None`` when the model
+    gave no answer at all (blocked, truncated, or reasoning only).
+    """
+    response = remove_code_blocks(response)
+    if not response:
+        raise ValueError("the model returned an empty response")
+    try:
+        parsed = json.loads(response, strict=False)
+    except json.JSONDecodeError:
+        parsed = json.loads(extract_json(response), strict=False)
+    if not isinstance(parsed, dict):
+        raise ValueError(f"expected a JSON object, got {type(parsed).__name__}")
+    return parsed.get("memory", [])
+
+
 setup_config()
 logger = logging.getLogger(__name__)
 
@@ -962,7 +986,7 @@ class Memory(MemoryBase):
             uuid_mapping[str(idx)] = mem.id
             existing_memories.append({"id": str(idx), "text": mem.payload.get("data", "")})
 
-        # Phase 2: LLM extraction (single call)
+        # Phase 2: LLM extraction (single call, repeated once if the reply is unusable)
         is_agent_scoped = bool(filters.get("agent_id")) and not filters.get("user_id")
         system_prompt = ADDITIVE_EXTRACTION_PROMPT
         if is_agent_scoped:
@@ -977,36 +1001,31 @@ class Memory(MemoryBase):
             custom_instructions=custom_instr,
         )
 
-        try:
-            response = self.llm.generate_response(
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                response_format={"type": "json_object"},
-            )
-        except Exception as e:
-            # Re-raise so callers can implement provider fallback / retry.
-            # The original silent ``return []`` made upstream callers unable to
-            # distinguish "LLM unavailable" (429/5xx/timeout) from "LLM
-            # extracted no facts" -- both surfaced as an empty list.
-            logger.error(f"LLM extraction failed: {e}")
-            raise LLMError(f"LLM extraction failed: {e}") from e
+        for attempt in range(1, EXTRACTION_ATTEMPTS + 1):
+            try:
+                response = self.llm.generate_response(
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    response_format={"type": "json_object"},
+                )
+            except Exception as e:
+                # Re-raise so callers can implement provider fallback / retry.
+                # The original silent ``return []`` made upstream callers unable to
+                # distinguish "LLM unavailable" (429/5xx/timeout) from "LLM
+                # extracted no facts" -- both surfaced as an empty list.
+                logger.error(f"LLM extraction failed: {e}")
+                raise LLMError(f"LLM extraction failed: {e}") from e
 
-        # Parse response
-        try:
-            response = remove_code_blocks(response)
-            if not response or not response.strip():
-                extracted_memories = []
-            else:
-                try:
-                    extracted_memories = json.loads(response, strict=False).get("memory", [])
-                except json.JSONDecodeError:
-                    extracted_json = extract_json(response)
-                    extracted_memories = json.loads(extracted_json, strict=False).get("memory", [])
-        except Exception as e:
-            logger.error(f"Error parsing extraction response: {e}")
-            extracted_memories = []
+            # Parse response
+            try:
+                extracted_memories = _parse_extraction_response(response)
+                break
+            except Exception as e:
+                logger.error(f"Error parsing extraction response (attempt {attempt}/{EXTRACTION_ATTEMPTS}): {e}")
+                if attempt == EXTRACTION_ATTEMPTS:
+                    raise LLMError(f"LLM extraction failed: {e}") from e
 
         if not extracted_memories:
             # Save messages even if nothing extracted
@@ -2649,7 +2668,7 @@ class AsyncMemory(MemoryBase):
             uuid_mapping[str(idx)] = mem.id
             existing_memories.append({"id": str(idx), "text": mem.payload.get("data", "")})
 
-        # Phase 2: LLM extraction (single call)
+        # Phase 2: LLM extraction (single call, repeated once if the reply is unusable)
         is_agent_scoped = bool(effective_filters.get("agent_id")) and not effective_filters.get("user_id")
         system_prompt = ADDITIVE_EXTRACTION_PROMPT
         if is_agent_scoped:
@@ -2664,35 +2683,32 @@ class AsyncMemory(MemoryBase):
             custom_instructions=custom_instr,
         )
 
-        try:
-            response = await asyncio.to_thread(
-                self.llm.generate_response,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                response_format={"type": "json_object"},
-            )
-        except Exception as e:
-            # Re-raise so callers can implement provider fallback / retry
-            # (see sync counterpart for rationale).
-            logger.error(f"LLM extraction failed (async): {e}")
-            raise LLMError(f"LLM extraction failed: {e}") from e
+        for attempt in range(1, EXTRACTION_ATTEMPTS + 1):
+            try:
+                response = await asyncio.to_thread(
+                    self.llm.generate_response,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    response_format={"type": "json_object"},
+                )
+            except Exception as e:
+                # Re-raise so callers can implement provider fallback / retry
+                # (see sync counterpart for rationale).
+                logger.error(f"LLM extraction failed (async): {e}")
+                raise LLMError(f"LLM extraction failed: {e}") from e
 
-        # Parse response
-        try:
-            response = remove_code_blocks(response)
-            if not response or not response.strip():
-                extracted_memories = []
-            else:
-                try:
-                    extracted_memories = json.loads(response, strict=False).get("memory", [])
-                except json.JSONDecodeError:
-                    extracted_json = extract_json(response)
-                    extracted_memories = json.loads(extracted_json, strict=False).get("memory", [])
-        except Exception as e:
-            logger.error(f"Error parsing extraction response (async): {e}")
-            extracted_memories = []
+            # Parse response
+            try:
+                extracted_memories = _parse_extraction_response(response)
+                break
+            except Exception as e:
+                logger.error(
+                    f"Error parsing extraction response (async, attempt {attempt}/{EXTRACTION_ATTEMPTS}): {e}"
+                )
+                if attempt == EXTRACTION_ATTEMPTS:
+                    raise LLMError(f"LLM extraction failed: {e}") from e
 
         if not extracted_memories:
             await asyncio.to_thread(self.db.save_messages, messages, session_scope)
