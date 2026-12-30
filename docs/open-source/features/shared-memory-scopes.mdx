@@ -40,7 +40,7 @@ curl -X POST http://127.0.0.1:8888/v1/shared-memory/search \
 
 Create accepts an optional `prompt` string, up to 30,000 characters. The server forwards it to the existing OSS SDK for that call's fact extraction; it does not change the authenticated principal, scope policy, model configuration, or stored historical records. The official coding-agent core's local transport supplies its durable-knowledge extraction instructions through this field. Local writes complete synchronously and return memory results; they do not emulate Platform background event IDs.
 
-Search accepts metadata `filters`, `threshold`, `show_expired`, and `automatic` (default false). `project_id` supplies workspace context; set `scope=project` to restrict server-side search to that project. Identity fields belong in the request context, rather than inside metadata filters. `top_k` is between 1 and 1000. Search responses include `scope_policy` and `scopes_searched`; returned memory records include their classified `scope`.
+Search accepts metadata `filters`, `threshold`, `show_expired`, `automatic` (default false), `latest_only` (default true) and `include_merged` (default false). The last two control memories that [Dream](/open-source/features/dream) or a client has replaced. `project_id` supplies workspace context; set `scope=project` to restrict server-side search to that project. Identity fields belong in the request context, rather than inside metadata filters. `top_k` is between 1 and 1000. Search responses include `scope_policy` and `scopes_searched`; returned memory records include their classified `scope`.
 
 Metadata logic accepts `AND`/`OR`/`NOT` and their `$and`/`$or`/`$not` spellings. The server canonicalizes these predicates and combines them as an additional conjunction with its authoritative user and bucket conditions before SDK normalization and vector retrieval. Caller OR conditions cannot replace the scope OR, and nested identity overrides are rejected. Malformed logical operands are rejected instead of silently dropping a condition.
 
@@ -52,10 +52,10 @@ An optional `origin_session_id` restricts a search to records produced in a know
 | --- | --- | --- |
 | GET | `/policy` | Policy version and defaults |
 | GET | `/stats` | Account total, default-visible count and counts by scope (including expired records) |
-| GET | `/memories` | Scope context, `top_k` (1–10000), optional `show_expired` |
+| GET | `/memories` | Scope context, `top_k` (1–10000), optional `show_expired`, `latest_only`, `include_merged`. Lists replaced records too unless told otherwise |
 | GET | `/memories/{id}` | Scope context |
 | PUT | `/memories/{id}` | Scope context in query; JSON `text`, `metadata`, or `expiration_date` |
-| DELETE | `/memories/{id}` | Scope context |
+| DELETE | `/memories/{id}` | Scope context, optional `delete_linked` to delete the versions that this record replaced |
 | GET | `/memories/{id}/history` | Scope context |
 | DELETE | `/memories` | Admin authentication, explicit personal/project/private/session scope, `confirm=true` |
 
@@ -87,7 +87,7 @@ The local transport keeps session provenance in metadata and writes long-term ba
 
 Claude/ZCode native Markdown mirroring is optional (`native_memory_sync: false` disables it). It shares the official handoff/recovery mechanism, keys replacement to the exact project, client source and filename, verifies new chunks before replacing the prior mirror, and leaves the native file authoritative. Codex native memory files are not mirrored by this feature.
 
-OpenCode retains its official plugin lifecycle with local REST and scope adaptation, including synchronous write semantics and bounded client-side listing pages. Hermes retains the installed official provider and HTTP backend, with a guarded shared-scope patch that marks automatic prefetch correctly and rejects unknown host source shapes before writing. OpenClaw retains its official plugin and the local REST provider needed to reach the existing service; the official in-process OSS backend is a different connection mode. Successful interactive turns are captured in shared skills mode unless memory tools already handled that turn. The retained local Dream feature is manual by default: automatic consolidation requires explicit `skills.dream.auto=true`, and age alone never authorizes deleting durable historical records.
+OpenCode retains its official plugin lifecycle with local REST and scope adaptation, including synchronous write semantics and bounded client-side listing pages. Hermes retains the installed official provider and HTTP backend, with a guarded shared-scope patch that marks automatic prefetch correctly and rejects unknown host source shapes before writing. OpenClaw retains its official plugin and the local REST provider needed to reach the existing service; the official in-process OSS backend is a different connection mode. Successful interactive turns are captured in shared skills mode unless memory tools already handled that turn. The Dream feature retained in the OpenClaw plugin is separate from the server's [Dream](/open-source/features/dream) and manual by default: automatic consolidation requires explicit `skills.dream.auto=true`, and age alone never authorizes deleting durable historical records.
 
 
-A new active shared record can explicitly list prior memory IDs in `metadata.supersedes`. Those old records remain unchanged and manually searchable, but are excluded from automatic context. Expired, private, transient and other-user records cannot suppress the current user's shared history.
+A new active shared record can explicitly list prior memory IDs in `metadata.supersedes`. Those old records are kept, but automatic context and searches return the new record instead. Pass `latest_only=false` to a search to see them. Expired, private, transient and other-user records cannot suppress the current user's shared history.

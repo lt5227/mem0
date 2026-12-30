@@ -136,3 +136,101 @@ export interface Entity {
   created_at: string | null;
   updated_at: string | null;
 }
+
+export type DreamMode = "off" | "review" | "auto";
+export type DreamAction =
+  | "supersede"
+  | "merge"
+  | "correct"
+  | "expire"
+  | "synthesize";
+export type DreamStatus =
+  | "pending"
+  | "applied"
+  | "rejected"
+  | "undone"
+  | "stale";
+
+export interface DreamConfig {
+  mode: DreamMode;
+  supersede: boolean;
+  merge: boolean;
+  correct: boolean;
+  expire: boolean;
+  second_look: boolean;
+  min_confidence: number;
+  volatile_days: number;
+  sweep_minutes: number;
+  synthesis: {
+    enabled: boolean;
+    interval_days: number;
+    min_memories: number;
+    since: string | null;
+  };
+}
+
+export interface DreamMemory {
+  id: string;
+  memory: string | null;
+  type?: string;
+  created_at?: string;
+}
+
+export interface DreamDecision {
+  id: string;
+  user_id: string;
+  bucket: string;
+  action: DreamAction;
+  status: DreamStatus;
+  reason: string;
+  confidence: number;
+  details: { expiration_date?: string; conflict?: string };
+  created_at: string;
+  decided_at: string | null;
+  decided_by: string;
+  memory_id: string;
+  target_id: string | null;
+  memory?: DreamMemory | null;
+  target?: DreamMemory | null;
+}
+
+export interface DreamRun {
+  id: string;
+  kind: "sweep" | "backfill" | "synthesis";
+  status: string;
+  stats: { total?: number; done?: number; applied?: number; review?: number };
+  error: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface DreamStats {
+  total: number;
+  active: number;
+  superseded: number;
+  merged: number;
+  expired: number;
+  corrected: number;
+  synthesized: number;
+  unchecked: number;
+  pending: number;
+  failed_checks: number;
+  running: DreamRun | null;
+  last_run_at: string | null;
+  next_run_at: string | null;
+}
+
+export interface DreamPattern extends DreamMemory {
+  bucket: string;
+  sources: DreamMemory[];
+}
+
+export interface MemoryLifecycle {
+  memory: {
+    lifecycle_state: "active" | "superseded" | "merged";
+    corrections?: Array<{ id: string; note: string; date: string }>;
+  };
+  current_version: DreamMemory | null;
+  older_versions: Array<DreamMemory & { lifecycle_state: string }>;
+  sources: DreamMemory[];
+}

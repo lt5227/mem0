@@ -1,0 +1,149 @@
+---
+title: "Dream (self-hosted)"
+description: "Keep self-hosted memories current: replace outdated facts, merge duplicates, correct partly outdated memories, and let passing states expire."
+icon: "moon"
+---
+
+As memories pile up, some stop being true. Dream compares each new memory with older ones and settles which of them still hold. It runs inside the self-hosted server and uses the LLM and embedder that you configured.
+
+Dream never deletes a memory. It marks the affected memory, records why, and lets you undo the change.
+
+<Note>
+  This page describes the self-hosted server in `server/`. The hosted platform has its own [Dream](/platform/features/dream). The `Memory` class of the SDK alone does not run Dream.
+</Note>
+
+## What Dream does
+
+| Action | When | Effect |
+| --- | --- | --- |
+| **Supersede** | A newer memory shows that an older one is no longer true | Search returns the newer memory in place of the older one. Every outdated copy is marked, not just the closest one. |
+| **Merge** | Two memories state the same fact | Only the fuller one is returned, even if it is the older one. |
+| **Correct** | One statement in a memory is outdated, but the rest is still useful | The memory stays, and carries a short note that says what changed. |
+| **Expire** | A memory describes a passing state, such as a one-off count or a running job | It gets an expiry date, 14 days after it was stored by default. |
+| **Synthesis** (opt-in) | Many memories of one project share a pattern | A new pattern memory is added. It links to its sources, which stay unchanged. |
+
+## Turn it on
+
+Dream starts in `review` mode. It records proposals and changes nothing until you approve them on the **Dream** page of the dashboard.
+
+| Mode | Behavior |
+| --- | --- |
+| `off` | No memory is judged. |
+| `review` | Every proposal waits for your approval. |
+| `auto` | Proposals that reach `min_confidence` are applied at once. The others wait for review. |
+
+```bash
+curl -X PATCH http://localhost:8888/v1/dream/config \
+  -H "Content-Type: application/json" -H "X-API-Key: $MEM0_API_KEY" \
+  -d '{"mode": "auto"}'
+```
+
+The environment variable `MEM0_DREAM_MODE` sets the mode until you choose one here or in the dashboard.
+
+<Warning>
+  Dream sends memory text to your configured LLM: one call for each new memory, plus one for each proposal it checks. Set the mode to `off` if you do not want these calls.
+</Warning>
+
+Memories of type `decision`, `preference`, `convention` and `requirement_final` get extra care in `auto` mode. Letting one expire always waits for review. So does replacing one with a memory that is neither of these types nor stated by the user.
+
+### Check your model first
+
+The quality of the decisions depends on your model. This script judges made-up memories with known answers. It reads and changes none of yours.
+
+```bash
+docker compose exec mem0 python scripts/dream_eval.py --runs 3
+```
+
+Keep the mode at `review` if the script reports memories as wrongly hidden.
+
+## Judge the memories you already have
+
+Dream judges only memories stored after it was first started. Start a run for the older ones when you want to:
+
+```bash
+curl -X POST http://localhost:8888/v1/dream/runs \
+  -H "Content-Type: application/json" -H "X-API-Key: $MEM0_API_KEY" \
+  -d '{"kind": "backfill", "bucket": "project:my-app", "limit": 200, "auto": false}'
+```
+
+A run goes from the oldest memory to the newest, so that chains of versions build up in order. You can cancel it and start it again: memories that were already judged are skipped. All fields but `kind` are optional. `auto` overrides the mode for this run.
+
+### Find patterns in them
+
+Once `synthesis.enabled` is `true`, Dream looks for patterns in the memories stored from then on. To look through everything a project already has, start a run for it:
+
+```bash
+curl -X POST http://localhost:8888/v1/dream/runs \
+  -H "Content-Type: application/json" -H "X-API-Key: $MEM0_API_KEY" \
+  -d '{"kind": "synthesis", "user_id": "alice", "bucket": "project:my-app"}'
+```
+
+## What reads return
+
+| Call | Default | To change it |
+| --- | --- | --- |
+| `POST /search`, `POST /v1/shared-memory/search` | Current versions only | `latest_only: false` adds superseded memories, `include_merged: true` adds merged ones |
+| `GET /memories`, `GET /v1/shared-memory/memories` | Everything | `latest_only=true` leaves out superseded and merged memories |
+
+If only the old wording of a fact matches a query, search returns the current version at that rank. The result then has `matched_version_id`.
+
+The shared-memory routes and all searches label their results with these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `lifecycle_state` | `active`, `superseded` or `merged` |
+| `replaced_by`, `current_version_id` | The memory that replaced this one, and the newest one in the chain |
+| `corrections` | Notes about outdated statements, each with the ID and date of the newer memory |
+| `synthesized` | `true` for patterns |
+
+Many clients show only the text of a memory. Search therefore puts corrections in front of the text as well: `[Correction 2026-02-03: The port is 9000 now] …`. Replaced memories that you asked for start with `[Outdated; current version id=…]` or `[Duplicate; current version id=…]`.
+
+## Keep a memory out of Dream
+
+Set `"pinned": true` in the metadata of a memory. Dream then never replaces, merges, corrects or expires it.
+
+A client that knows what its new memory replaces can say so in `metadata.supersedes`, a list of memory IDs. Dream applies that without asking the model, and without waiting for approval in `review` mode.
+
+## Undo, edit and delete
+
+- **Undo** restores the memory. The same change is not proposed again unless the text changes. The same holds for a proposal that you reject.
+- **Editing the text** of a replaced memory makes it current again, and it is judged anew.
+- **Deleting** the newest version brings the one before it back. Pass `delete_linked=true` to delete the older versions too. Notes that quote a deleted memory are removed.
+
+## Settings
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `supersede`, `merge`, `correct`, `expire` | `true` | Turn a single action off |
+| `second_look` | `true` | Confirm each proposal in a separate call that sees only that pair |
+| `min_confidence` | `0.8` | What a proposal needs to be applied in `auto` mode |
+| `candidate_floor`, `candidate_limit` | `0.6`, `8` | Similarity an older memory needs to be compared, and how many are compared |
+| `volatile_days` | `14` | Lifetime of passing states |
+| `sweep_minutes` | `60` | How often Dream looks for memories that were missed |
+| `concurrency` | `2` | Memories judged at the same time during a run |
+| `max_output_tokens` | `16000` | Budget for one answer. Reasoning models need a large one |
+| `synthesis.enabled` | `false` | Write pattern memories |
+| `synthesis.interval_days`, `synthesis.min_memories` | `7`, `20` | How often a project is examined, and how many new memories it needs |
+
+## Endpoints
+
+Everything is below `/v1/dream`. Reading the settings and the versions of one memory needs a valid key. All other calls need an administrator.
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET`, `PATCH /config` | Settings |
+| `GET /stats` | Counts in total and for each `agent_id` bucket |
+| `GET /decisions` | `status=pending` for the review queue, `settled=true` for the activity log |
+| `POST /decisions/{id}/{apply\|reject\|undo}` | Decide one |
+| `POST /decisions/bulk` | Decide up to 200, by ID or by action, bucket, run and confidence |
+| `POST`, `GET /runs`, `POST /runs/{id}/cancel` | Start, follow and stop runs |
+| `GET /memories/{id}` | Current version, older versions, sources and decisions of a memory |
+| `POST /memories/{id}/preview` | Judge a memory without recording anything |
+| `GET /patterns` | Patterns with their sources |
+
+## Limits
+
+- Dream compares memories only within one `user_id` and `agent_id`. It does not replace a memory of one project because of another project.
+- Session memories, session summaries and mirrored native memory files are left alone.
+- The model can be wrong. Look through the activity log from time to time, above all after you change the model.
+- Runs are kept to one at a time, also across several server processes.

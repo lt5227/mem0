@@ -9,6 +9,7 @@ import {
   FolderInput,
   GalleryVerticalEnd,
   KeyRound,
+  Moon,
   Settings,
   Tags,
   Users,
@@ -129,6 +130,11 @@ export function MainNav({
                 )}
                 <CollapsibleContent className="flex flex-col gap-0">
                   {[
+                    {
+                      title: "Dream",
+                      url: "/dashboard/dream",
+                      icon: Moon,
+                    },
                     {
                       title: "Categories",
                       url: "/dashboard/categories",

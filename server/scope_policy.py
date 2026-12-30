@@ -11,6 +11,8 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 from urllib.parse import quote
 
+from memory_lifecycle import is_expired
+
 POLICY_VERSION = "shared-v2"
 SCOPES = ("auto", "personal", "project", "private", "session", "global", "legacy")
 PERSONAL_BUCKET = "shared:personal"
@@ -18,6 +20,11 @@ TRANSIENT_TYPES = {"session_state", "session_summary", "compact_summary", "tempo
 PROTECTED_METADATA = {
     "user_id", "agent_id", "run_id", "actor_id", "project_id", "source_client", "producer_agent",
     "origin_session_id", "memory_scope", "scope_schema_version",
+}
+# Written by Dream only. Clients may filter on these, but cannot set them.
+SYSTEM_METADATA = {
+    "lifecycle_state", "replaced_by", "lifecycle_at", "last_confirmed_at", "corrections", "expiration_source",
+    "synthesized", "source_memory_ids",
 }
 
 
@@ -124,7 +131,7 @@ def write_parameters(context, scope="auto", metadata=None, expiration_date=None,
     if scope == "auto":
         scope = "session" if metadata.get("type") in TRANSIENT_TYPES else ("project" if context.project_id else "personal")
     bucket = context.bucket(scope)
-    clean_metadata = {key: value for key, value in metadata.items() if key not in PROTECTED_METADATA}
+    clean_metadata = {key: value for key, value in metadata.items() if key not in PROTECTED_METADATA | SYSTEM_METADATA}
     clean_metadata.update({
         "memory_scope": scope, "scope_schema_version": 2,
         "source_client": context.source_client, "producer_agent": context.owner,
@@ -173,20 +180,22 @@ def read_plans(context, scope="auto", inventory=None):
     return [ReadPlan(scope, {**user, "$or": branches}, superseded_memory_ids(context, own_rows, visible))] if branches else []
 
 
-def superseded_memory_ids(context, inventory, visible=("personal", "project", "legacy")):
+def explicit_supersessions(context, inventory, visible=("personal", "project", "legacy")):
+    """Map old IDs to the newest visible memory whose ``metadata.supersedes`` names them."""
     own_rows = [row for row in (inventory or []) if _field(row, "user_id") == context.user_id]
-    superseded = set()
-    for row in own_rows:
+    links = {}
+    for row in sorted(own_rows, key=lambda item: str(_field(item, "created_at") or "")):
         meta = row.get("metadata") or {}
-        if memory_scope(row) not in visible or meta.get("type") in TRANSIENT_TYPES:
-            continue
-        expires = row.get("expiration_date") or meta.get("expiration_date")
-        if expires and str(expires)[:10] < datetime.now(timezone.utc).date().isoformat():
+        if memory_scope(row) not in visible or meta.get("type") in TRANSIENT_TYPES or is_expired(row):
             continue
         prior = meta.get("supersedes") or []
         if isinstance(prior, list):
-            superseded.update(item for item in prior if isinstance(item, str) and item != row.get("id"))
-    return frozenset(superseded)
+            links.update({item: row.get("id") for item in prior if isinstance(item, str) and item != row.get("id")})
+    return links
+
+
+def superseded_memory_ids(context, inventory, visible=("personal", "project", "legacy")):
+    return frozenset(explicit_supersessions(context, inventory, visible))
 
 
 def check_memory_scope(row, context, scope="auto"):

@@ -56,3 +56,16 @@ export const EXPORT_ENDPOINTS = {
   PREVIEW: "/exports/preview",
   DOWNLOAD: "/exports/download",
 } as const;
+
+export const DREAM_ENDPOINTS = {
+  CONFIG: "/v1/dream/config",
+  STATS: "/v1/dream/stats",
+  DECISIONS: "/v1/dream/decisions",
+  DECIDE: (decisionId: string, operation: string) =>
+    `/v1/dream/decisions/${decisionId}/${operation}`,
+  BULK: "/v1/dream/decisions/bulk",
+  RUNS: "/v1/dream/runs",
+  CANCEL_RUN: (runId: string) => `/v1/dream/runs/${runId}/cancel`,
+  PATTERNS: "/v1/dream/patterns",
+  LIFECYCLE: (memoryId: string) => `/v1/dream/memories/${memoryId}`,
+} as const;

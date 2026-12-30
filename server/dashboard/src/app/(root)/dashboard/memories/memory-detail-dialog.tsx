@@ -24,6 +24,7 @@ import { CategoriesDisplay } from "@/components/ui/categories-display";
 import { MarkdownContent } from "@/components/misc/markdown-content";
 import { cn } from "@/lib/utils";
 import { Memory } from "@/types/api";
+import { MemoryLifecyclePanel } from "./memory-lifecycle-panel";
 
 interface MemoryDetailDialogProps {
   memory: Memory | null;
@@ -211,6 +212,8 @@ export function MemoryDetailDialog({
               ) : (
                 <MarkdownContent content={memory.memory} />
               )}
+
+              <MemoryLifecyclePanel memoryId={memory.id} />
 
               <div className="mt-6 grid grid-cols-2 gap-4 border-t border-memBorder-primary pt-5 sm:grid-cols-3">
                 <Field label="Memory ID">

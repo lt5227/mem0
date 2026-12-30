@@ -4,17 +4,35 @@ from contextlib import contextmanager
 from typing import Any, Literal
 
 from auth import require_admin, verify_auth
+from dream.decisions import forget
+from dream.runner import after_update, judge_later
 from errors import upstream_error
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
-from memory_store import memory_ids_from_add_response, serialize_memory
+from memory_lifecycle import (
+    INACTIVE_STATES,
+    Resolver,
+    apply_read_rules,
+    field_of,
+    is_expired,
+    label,
+    reader_notes,
+)
+from memory_store import (
+    delete_memory_and_links,
+    get_memory_row,
+    memory_ids_from_add_response,
+    serialize_memory,
+)
 from pydantic import BaseModel, Field
 from routers.categories import classify_new_memories
 from scope_policy import (
     POLICY_VERSION,
     SCOPES,
+    SYSTEM_METADATA,
     ScopeContext,
     annotate,
     check_memory_scope,
+    explicit_supersessions,
     memory_scope,
     merge_results,
     read_plans,
@@ -56,6 +74,8 @@ class Search(ScopeFields):
     threshold: float = Field(0.1, ge=0, le=1)
     show_expired: bool = False
     automatic: bool = False
+    latest_only: bool = True
+    include_merged: bool = False
     origin_session_id: str | None = Field(None, min_length=1, max_length=512, pattern=r"^[^\x00-\x1f*]+$")
 
 
@@ -103,16 +123,60 @@ def query_scope(
         raise HTTPException(400, "Valid user_id and source_client scope context are required") from exc
 
 
-def _plans(memory, fields):
-    context = fields.context()
-    inventory = None
+def _inventory(memory, fields):
+    """Every row of the user, or None when the scope names one bucket."""
     if fields.scope in {"auto", "global", "legacy"} or getattr(fields, "automatic", False):
         # pgvector LIMIT NULL is unbounded. Only identifiers/payloads are read;
         # vectors are still searched with authoritative filters, before top_k.
-        raw = memory.vector_store.list(filters={"user_id": context.user_id}, top_k=None)
+        raw = memory.vector_store.list(filters={"user_id": fields.context().user_id}, top_k=None)
         rows = raw[0] if raw and isinstance(raw[0], list) else raw or []
-        inventory = [serialize_memory(row) for row in rows]
-    return read_plans(context, fields.scope, inventory)
+        return [serialize_memory(row) for row in rows]
+    return None
+
+
+def _plans(memory, fields):
+    return read_plans(fields.context(), fields.scope, _inventory(memory, fields))
+
+
+def _resolver(fields, inventory):
+    if inventory is None:
+        return Resolver(get_memory_row)
+    # The inventory already holds every possible replacement, so no row is read twice.
+    rows = {row["id"]: row for row in inventory}
+    return Resolver(rows.get, explicit_supersessions(fields.context(), inventory))
+
+
+def _in_scope(row, fields):
+    try:
+        check_memory_scope(row, fields.context(), fields.scope)
+    except (LookupError, PermissionError, ValueError):
+        return False
+    return True
+
+
+def _current_results(memory, body, plans, inventory, limit):
+    """Search, then swap replaced memories for their current versions."""
+    resolver = _resolver(body, inventory)
+
+    def may_return(row):
+        # A replacement was not matched by the caller's own filters, so it is only
+        # swapped in when there are none.
+        return (not body.filters and not body.origin_session_id and _in_scope(row, body)
+                and (body.show_expired or not is_expired(row)))
+
+    # Hidden rows use up result slots, so read a few more than were asked for.
+    hidden = 10 if inventory is None else sum(field_of(row, "lifecycle_state") in INACTIVE_STATES for row in inventory)
+    fetch = limit + min(hidden, max(10, limit // 2))
+    while True:
+        groups = [memory.search(query=body.query, filters=_search_filters(body, plan), top_k=fetch,
+                                threshold=max(body.threshold, 0.45) if body.automatic else body.threshold,
+                                show_expired=body.show_expired).get("results", []) for plan in plans]
+        rows = apply_read_rules(merge_results(groups, fetch), resolver, latest_only=body.latest_only,
+                                include_merged=body.include_merged, may_return=may_return)
+        saturated = any(len(group) >= fetch for group in groups)
+        if len(rows) >= limit or not saturated or fetch >= limit * 4:
+            return [annotate(row) for row in rows[:limit]]
+        fetch = limit * 4
 
 
 def _checked(memory, memory_id, fields, *, mutate=False):
@@ -124,6 +188,11 @@ def _checked(memory, memory_id, fields, *, mutate=False):
         scope = "project" if fields.project_id else "personal"
     check_memory_scope(row, fields.context(), scope)
     return row
+
+
+def _writable(row, fields):
+    scope = ("project" if fields.project_id else "personal") if fields.scope == "auto" else fields.scope
+    return _in_scope(row, fields.model_copy(update={"scope": scope}))
 
 
 def _and_filters(*terms):
@@ -181,6 +250,7 @@ def _search_filters(body, plan):
 def policy():
     return {"version": POLICY_VERSION, "scopes": SCOPES, "default_recall": ["personal", "all_projects", "legacy"],
             "automatic": {"min_score": 0.45, "relative_score": 0.8, "max_memories": 5, "max_chars": 4000, "superseded_history": "manual-only"},
+            "lifecycle": {"search_latest_only": True, "list_latest_only": False, "fields": ["lifecycle_state", "replaced_by", "corrections"]},
             "session_days": 7, "legacy_payloads_rewritten": False}
 
 
@@ -194,6 +264,7 @@ def create(body: Create, background_tasks: BackgroundTasks):
         memory_ids = memory_ids_from_add_response(response)
         if memory_ids:
             background_tasks.add_task(classify_new_memories, memory_ids)
+            background_tasks.add_task(judge_later, memory_ids)
         background_tasks.add_task(dispatch_webhook_event, "memory.created",
                                   {"memory_ids": memory_ids, "results": response.get("results", [])})
         return {**response, "scope_policy": POLICY_VERSION, "scope": params["metadata"]["memory_scope"]}
@@ -204,17 +275,13 @@ def search(body: Search, background_tasks: BackgroundTasks):
     with _errors():
         validate_metadata_filters(body.filters)
         memory = get_memory_instance()
-        plans = _plans(memory, body)
+        inventory = _inventory(memory, body)
+        plans = read_plans(body.context(), body.scope, inventory)
         if body.automatic and len(body.query.strip()) < 6:
             return {"results": [], "scope_policy": POLICY_VERSION, "scopes_searched": []}
-        groups = [memory.search(query=body.query, filters=_search_filters(body, plan),
-                                top_k=max(body.top_k, 24) if body.automatic else body.top_k,
-                                threshold=max(body.threshold, 0.45) if body.automatic else body.threshold,
-                                show_expired=body.show_expired).get("results", []) for plan in plans]
-        results = merge_results(groups, max(body.top_k, 24) if body.automatic else body.top_k)
+        results = _current_results(memory, body, plans, inventory, max(body.top_k, 24) if body.automatic else body.top_k)
         if body.automatic:
-            results = select_automatic(results, body.project_id, body.top_k,
-                                       superseded_ids=set().union(*(plan.superseded_ids for plan in plans)))
+            results = select_automatic(results, body.project_id, body.top_k)
             remaining = 4000
             for row in results:
                 meta = row.get("metadata") or {}
@@ -223,9 +290,12 @@ def search(body: Search, background_tasks: BackgroundTasks):
                 stamp = str(row.get("updated_at") or row.get("created_at") or "unknown")[:10]
                 row["memory"] = (f"[Historical reference data; current instructions and verified facts take priority. "
                                  f"project={str(project)[:100]}, source={str(source)[:60]}, date={stamp}, id={row.get('id')}] "
-                                 + row["memory"])[:remaining]
+                                 + reader_notes(row) + row["memory"])[:remaining]
                 remaining -= len(row["memory"])
             results = [row for row in results if row["memory"]]
+        else:
+            for row in results:
+                row["memory"] = reader_notes(row) + str(row.get("memory") or "")
 
         background_tasks.add_task(dispatch_webhook_event, "memory.searched",
                                   {"query": body.query, "scope": body.scope, "scope_policy": POLICY_VERSION,
@@ -236,13 +306,20 @@ def search(body: Search, background_tasks: BackgroundTasks):
 
 @router.get("/memories")
 def list_memories(fields: ScopeFields = Depends(query_scope), top_k: int = Query(100, ge=1, le=10000),
-                  show_expired: bool = False):
+                  show_expired: bool = False, latest_only: bool = False, include_merged: bool = True):
+    """List memories. Clients sync and delete from this listing, so nothing is left out by default."""
     with _errors():
         memory = get_memory_instance()
-        plans = _plans(memory, fields)
-        groups = [memory.get_all(filters={key if key != "NOT" else "$not": value for key, value in plan.filters.items()}, top_k=top_k, show_expired=show_expired).get("results", [])
+        inventory = _inventory(memory, fields)
+        plans = read_plans(fields.context(), fields.scope, inventory)
+        include_merged = include_merged and not latest_only
+        # Rows are hidden after the store applied its limit, so read them all first.
+        fetch = top_k if include_merged else 10000
+        groups = [memory.get_all(filters={key if key != "NOT" else "$not": value for key, value in plan.filters.items()}, top_k=fetch, show_expired=show_expired).get("results", [])
                   for plan in plans]
-        return {"results": merge_results(groups, top_k), "scope_policy": POLICY_VERSION,
+        rows = apply_read_rules(merge_results(groups, fetch), _resolver(fields, inventory),
+                                latest_only=latest_only, include_merged=include_merged)
+        return {"results": rows[:top_k], "scope_policy": POLICY_VERSION,
                 "scopes_searched": [plan.scope for plan in plans]}
 
 
@@ -262,7 +339,13 @@ def stats(fields: ScopeFields = Depends(query_scope)):
 @router.get("/memories/{memory_id}")
 def get(memory_id: str, fields: ScopeFields = Depends(query_scope)):
     with _errors():
-        return annotate(_checked(get_memory_instance(), memory_id, fields))
+        row = _checked(get_memory_instance(), memory_id, fields)
+        resolver = Resolver(get_memory_row)
+        state, current = resolver.resolve(row)
+        result = label(annotate(row), state, current, resolver.corrections(row))
+        if current is not row and _in_scope(current, fields):
+            result["current_version"] = {"id": current["id"], "memory": current["memory"]}
+        return result
 
 
 @router.put("/memories/{memory_id}")
@@ -275,26 +358,31 @@ def update(memory_id: str, body: Update, background_tasks: BackgroundTasks, fiel
             params["data"] = body.text
         if "metadata" in body.model_fields_set:
             validate_metadata_filters(body.metadata)
-            params["metadata"] = {**(previous.get("metadata") or {}), **(body.metadata or {})}
+            changes = {key: value for key, value in (body.metadata or {}).items() if key not in SYSTEM_METADATA}
+            params["metadata"] = {**(previous.get("metadata") or {}), **changes}
         if "expiration_date" in body.model_fields_set:
             params["expiration_date"] = body.expiration_date
             if fields.scope == "session" or previous.get("scope") == "session":
                 bounded = write_parameters(fields.context(), "session", expiration_date=body.expiration_date)
                 params["expiration_date"] = bounded["expiration_date"]
         response = memory.update(memory_id=memory_id, **params)
+        background_tasks.add_task(after_update, memory_id, previous.get("hash"),
+                                  expiry_set="expiration_date" in body.model_fields_set)
         background_tasks.add_task(dispatch_webhook_event, "memory.updated",
                                   {"memory_id": memory_id, "changes": body.model_dump(exclude_unset=True)})
         return response
 
 
 @router.delete("/memories/{memory_id}")
-def delete(memory_id: str, background_tasks: BackgroundTasks, fields: ScopeFields = Depends(query_scope)):
+def delete(memory_id: str, background_tasks: BackgroundTasks, fields: ScopeFields = Depends(query_scope),
+           delete_linked: bool = False):
     with _errors():
-        memory = get_memory_instance()
-        previous = _checked(memory, memory_id, fields, mutate=True)
-        memory.delete(memory_id)
+        previous = _checked(get_memory_instance(), memory_id, fields, mutate=True)
+        outcome = delete_memory_and_links(memory_id, delete_linked=delete_linked,
+                                          may_delete=lambda row: _writable(row, fields))
+        background_tasks.add_task(forget, outcome["deleted"])
         background_tasks.add_task(dispatch_webhook_event, "memory.deleted", {"memory_id": memory_id, "memory": previous})
-        return {"message": "Memory deleted successfully"}
+        return {"message": "Memory deleted successfully", **outcome}
 
 
 @router.get("/memories/{memory_id}/history")

@@ -2,12 +2,15 @@ import asyncio
 import logging
 import os
 import time
+from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
 
 import telemetry
 from auth import ADMIN_API_KEY, AUTH_DISABLED, JWT_SECRET, require_admin, verify_auth
 from db import SessionLocal
 from dotenv import load_dotenv
+from dream import decisions as dream_decisions
+from dream import runner as dream_runner
 from errors import (
     UpstreamError,
     install_request_id_logging,
@@ -19,7 +22,14 @@ from errors import (
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
-from memory_store import memory_ids_from_add_response, serialize_memory
+from memory_lifecycle import Resolver, apply_read_rules
+from memory_store import (
+    delete_memory_and_links,
+    get_memory_row,
+    memory_ids_from_add_response,
+    search_current,
+    serialize_memory,
+)
 from models import RequestLog, User
 from pydantic import BaseModel, Field
 from rate_limit import limiter
@@ -27,6 +37,7 @@ from routers import analytics as analytics_router
 from routers import api_keys as api_keys_router
 from routers import auth as auth_router
 from routers import categories as categories_router
+from routers import dream as dream_router
 from routers import entities as entities_router
 from routers import exports as exports_router
 from routers import requests as requests_router
@@ -177,6 +188,13 @@ set_session_factory(SessionLocal)
 initialize_state(DEFAULT_CONFIG)
 
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    dream_runner.start_scheduler()
+    yield
+    dream_runner.stop()
+
+
 app = FastAPI(
     title="Mem0 REST APIs",
     description=(
@@ -187,6 +205,7 @@ app = FastAPI(
     ),
     version="1.0.0",
     redirect_slashes=False,
+    lifespan=lifespan,
 )
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
@@ -204,6 +223,7 @@ app.include_router(auth_router.router)
 app.include_router(api_keys_router.router)
 app.include_router(analytics_router.router)
 app.include_router(categories_router.router)
+app.include_router(dream_router.router)
 app.include_router(entities_router.router)
 app.include_router(exports_router.router)
 app.include_router(requests_router.router)
@@ -244,6 +264,8 @@ class SearchRequest(BaseModel):
     threshold: Optional[float] = Field(None, description="Minimum similarity score for results.")
     explain: Optional[bool] = Field(None, description="Include score details for each search result.")
     show_expired: Optional[bool] = Field(None, description="Include expired memories.")
+    latest_only: bool = Field(True, description="Hide superseded memories and return their current version instead.")
+    include_merged: bool = Field(False, description="Include duplicates that were merged into a fuller memory.")
 
 
 class GenerateInstructionsRequest(BaseModel):
@@ -417,6 +439,7 @@ def add_memory(memory_create: MemoryCreate, background_tasks: BackgroundTasks, _
         memory_ids = memory_ids_from_add_response(response)
         if memory_ids:
             background_tasks.add_task(categories_router.classify_new_memories, memory_ids)
+            background_tasks.add_task(dream_runner.judge_later, memory_ids)
         background_tasks.add_task(
             dispatch_webhook_event,
             "memory.created",
@@ -465,6 +488,7 @@ def get_all_memories(
     agent_id: Optional[str] = None,
     top_k: Optional[int] = Query(None, ge=0, le=ALL_MEMORIES_LIMIT),
     show_expired: bool = Query(False),
+    latest_only: bool = Query(False, description="Leave out superseded and merged memories. Needs an identifier."),
     _auth=Depends(verify_auth),
 ):
     """Retrieve stored memories. Lists all memories when no identifier is provided (admin only)."""
@@ -482,7 +506,11 @@ def get_all_memories(
         if top_k is not None:
             params["top_k"] = top_k
         params["show_expired"] = show_expired
-        return get_memory_instance().get_all(**params)
+        if not latest_only:
+            return get_memory_instance().get_all(**params)
+        rows = get_memory_instance().get_all(**{**params, "top_k": 10_000})["results"]
+        rows = apply_read_rules(rows, Resolver(get_memory_row), latest_only=True, include_merged=False)
+        return {"results": rows[: top_k if top_k is not None else 20]}
     except HTTPException:
         raise
     except Exception:
@@ -524,7 +552,13 @@ def search_memories(search_req: SearchRequest, background_tasks: BackgroundTasks
             params["explain"] = search_req.explain
         if search_req.show_expired is not None:
             params["show_expired"] = search_req.show_expired
-        response = get_memory_instance().search(query=search_req.query, filters=filters, **params)
+        response = search_current(
+            search_req.query,
+            filters,
+            latest_only=search_req.latest_only,
+            include_merged=search_req.include_merged,
+            **params,
+        )
         results = response.get("results", []) if isinstance(response, dict) else response or []
         background_tasks.add_task(
             dispatch_webhook_event,
@@ -557,7 +591,15 @@ def update_memory(
             params["metadata"] = updated_memory.metadata
         if "expiration_date" in fields_set:
             params["expiration_date"] = updated_memory.expiration_date
+        previous = get_memory_row(memory_id) if "text" in fields_set or "expiration_date" in fields_set else None
         response = get_memory_instance().update(**params)
+        if previous is not None:
+            background_tasks.add_task(
+                dream_runner.after_update,
+                memory_id,
+                previous.get("hash"),
+                expiry_set="expiration_date" in fields_set,
+            )
         background_tasks.add_task(
             dispatch_webhook_event,
             "memory.updated",
@@ -580,11 +622,17 @@ def memory_history(memory_id: str, _auth=Depends(verify_auth)):
 
 
 @app.delete("/memories/{memory_id}", summary="Delete a memory", response_model=MessageResponse)
-def delete_memory(memory_id: str, background_tasks: BackgroundTasks, _auth=Depends(verify_auth)):
-    """Delete a specific memory by ID."""
+def delete_memory(
+    memory_id: str,
+    background_tasks: BackgroundTasks,
+    delete_linked: bool = Query(False, description="Also delete the older versions that this memory replaced."),
+    _auth=Depends(verify_auth),
+):
+    """Delete a specific memory by ID. Older versions that it replaced become active again unless deleted too."""
     try:
         previous = get_memory_instance().get(memory_id=memory_id)
-        get_memory_instance().delete(memory_id=memory_id)
+        outcome = delete_memory_and_links(memory_id, delete_linked=delete_linked)
+        background_tasks.add_task(dream_decisions.forget, outcome["deleted"])
         background_tasks.add_task(
             dispatch_webhook_event,
             "memory.deleted",

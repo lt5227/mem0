@@ -39,6 +39,7 @@ Copy `server/.env.example` to `server/.env` and fill in the required values. The
 | `ADMIN_API_KEY` | Optional | Legacy shared admin key. Kept for back-compat; prefer per-user keys for new setups. |
 | `AUTH_DISABLED` | Optional | `true` turns off auth for local development only. Never enable in production. |
 | `DASHBOARD_URL` | Optional | Origin the API accepts for CORS. Defaults to `http://localhost:3000`. Set this when you front the dashboard on a custom domain. |
+| `MEM0_DREAM_MODE` | Optional | `off`, `review` (default) or `auto`. Sets how [Dream](/open-source/features/dream) treats outdated memories until you choose a mode in the dashboard. |
 | `POSTGRES_*` | Optional | Override the bundled Postgres / pgvector connection. |
 
 <Tip>
