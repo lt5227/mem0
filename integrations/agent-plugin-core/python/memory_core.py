@@ -70,6 +70,7 @@ CHECKPOINT_SOURCE_CHARS = 40000
 DEFAULT_MAX_CONTEXT_CHARS = 4000
 MAX_EXTRACTION_INPUT_TOKENS = 24000
 MAX_FLUSH_ATTEMPTS = 5
+DELIVERED_STATUSES = ("semantic-succeeded", "explicitly-stored")
 FORGET_PAGE_SIZE = 100
 FORGET_MAX_PAGES = 50
 
@@ -821,9 +822,7 @@ class EvidenceStore:
     ) -> tuple[str, list[dict[str, Any]]] | None:
         with self.conn:
             self.conn.execute("BEGIN IMMEDIATE")
-            terminal = ('semantic-succeeded', 'explicitly-stored') if local_backend.enabled() else (
-                'semantic-succeeded', 'explicitly-stored', 'gave-up'
-            )
+            terminal = DELIVERED_STATUSES if local_backend.enabled() else (*DELIVERED_STATUSES, "gave-up")
             placeholders = ','.join('?' for _ in terminal)
             existing = self.conn.execute(
                 f"""SELECT * FROM flushes
@@ -849,9 +848,10 @@ class EvidenceStore:
                 existing = None
             if existing:
                 if reason != "periodic" and existing["reason"] == "periodic":
+                    # Not an attempt: updated_at must keep the time of the last one.
                     self.conn.execute(
-                        "UPDATE flushes SET reason = ?, updated_at = ? WHERE packet_id = ?",
-                        (reason, utc_now(), existing["packet_id"]),
+                        "UPDATE flushes SET reason = ? WHERE packet_id = ?",
+                        (reason, existing["packet_id"]),
                     )
                 existing_rows = self.conn.execute(
                     "SELECT * FROM events WHERE flush_id = ? ORDER BY id",
@@ -957,6 +957,21 @@ class EvidenceStore:
             "SELECT * FROM flushes WHERE packet_id = ?", (packet_id,)
         ).fetchone()
         return dict(row) if row else None
+
+    def failed_packet(self, session_id: str) -> tuple[int, float] | None:
+        """Failure count and last attempt time of the packet the session must resend first."""
+        placeholders = ", ".join("?" for _ in DELIVERED_STATUSES)
+        row = self.conn.execute(
+            f"""SELECT attempts, updated_at FROM flushes
+               WHERE session_id = ?
+                 AND repo_id = (SELECT repo_id FROM session_scopes WHERE session_id = ?)
+                 AND status NOT IN ({placeholders})
+               ORDER BY created_at LIMIT 1""",
+            (session_id, session_id, *DELIVERED_STATUSES),
+        ).fetchone()
+        if not row or not row["attempts"]:
+            return None
+        return int(row["attempts"]), datetime.fromisoformat(row["updated_at"]).timestamp()
 
     def has_unflushed_events(self, repo_id: str, session_id: str) -> bool:
         return (

@@ -10,7 +10,7 @@ import time
 import uuid
 from pathlib import Path
 
-from ._delivery_lock import delivery_lock
+from ._delivery_lock import delivery_lock, retry_delay
 from ._shared_scope import settings, tool_context
 
 
@@ -87,7 +87,7 @@ def queue(provider, user_content=None, assistant_content=None, session_id="", *,
                         provider._record_success()
                     except Exception:
                         job["attempts"] += 1
-                        job["due"] = time.time() + min(300, 2 ** min(job["attempts"], 8))
+                        job["due"] = time.time() + retry_delay(job["attempts"])
                         provider._record_failure()
                     temporary = path.with_suffix(".tmp")
                     temporary.write_text(json.dumps(job))

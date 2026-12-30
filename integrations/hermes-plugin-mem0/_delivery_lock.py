@@ -1,7 +1,15 @@
-"""Single-writer delivery lock shared by workers and historical recovery."""
+"""Single-writer lock and retry pacing shared by the durable local queues."""
 
 import contextlib
 from pathlib import Path
+
+# A rejected write can cost model calls on every retry; an outage is caught up within this wait.
+MAX_RETRY_SECONDS = 3600
+
+
+def retry_delay(attempts: int) -> int:
+    """Double the wait after every failure up to the cap; callers never give up."""
+    return min(MAX_RETRY_SECONDS, 2 ** min(attempts, 30))
 
 
 @contextlib.contextmanager

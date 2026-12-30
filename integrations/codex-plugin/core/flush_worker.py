@@ -16,7 +16,7 @@ from pathlib import Path
 import local_backend
 import native_memory
 import telemetry
-from local_delivery import delivery_lock
+from local_delivery import delivery_lock, retry_delay
 from memory_core import (
     EvidenceStore,
     checkpoint_session,
@@ -24,6 +24,12 @@ from memory_core import (
     data_dir,
     touch_handoff_heartbeat,
 )
+
+
+def _packet_retry_at(store: EvidenceStore, session_id: str) -> float:
+    """Every handoff of a session resends the same failed packet, so they share its backoff."""
+    failed = store.failed_packet(session_id)
+    return failed[1] + retry_delay(failed[0]) if failed else 0.0
 
 
 def drain_local(initial: Path) -> int:
@@ -47,6 +53,7 @@ def drain_local(initial: Path) -> int:
             progressed = False
             for path in paths:
                 payload = {}
+                retry_at = 0.0
                 try:
                     payload = json.loads(path.read_text(encoding="utf-8"))
                     due = float(payload.get("next_attempt_at", 0))
@@ -57,7 +64,6 @@ def drain_local(initial: Path) -> int:
                         soonest = min(soonest, due)
                         path.write_text(json.dumps(payload), encoding="utf-8")
                         continue
-                    progressed = True
                     os.environ["MEM0_CODE_HANDOFF_PATH"] = str(path)
                     store = EvidenceStore()
                     try:
@@ -65,8 +71,20 @@ def drain_local(initial: Path) -> int:
                             return 0
                         hook_input = payload.get("hook_input") or {}
                         reason = str(payload.get("reason") or "checkpoint")
-                        result = (native_memory.sync_job(store, hook_input) if reason == "native-memory"
-                                  else checkpoint_session(store, hook_input, reason))
+                        if reason == "native-memory":
+                            progressed = True
+                            result = native_memory.sync_job(store, hook_input)
+                        else:
+                            session_id = str(hook_input.get("session_id") or "unknown-session")
+                            retry_at = _packet_retry_at(store, session_id)
+                            if retry_at > time.time():
+                                soonest = min(soonest, retry_at)
+                                payload["next_attempt_at"] = retry_at
+                                path.write_text(json.dumps(payload), encoding="utf-8")
+                                continue
+                            progressed = True
+                            result = checkpoint_session(store, hook_input, reason)
+                            retry_at = _packet_retry_at(store, session_id)
                     finally:
                         store.close()
                     if result.get("status") in {"semantic-succeeded", "explicitly-stored", "nothing-to-flush",
@@ -77,7 +95,9 @@ def drain_local(initial: Path) -> int:
                 except Exception as exc:
                     result = {"status": "error", "error_type": type(exc).__name__}
                 payload["attempts"] = int(payload.get("attempts", 0)) + 1
-                payload["next_attempt_at"] = time.time() + min(300, 2 ** min(payload["attempts"], 8))
+                if retry_at <= time.time():  # The packet itself was not attempted.
+                    retry_at = time.time() + retry_delay(payload["attempts"])
+                payload["next_attempt_at"] = retry_at
                 temporary = path.with_suffix(".tmp")
                 temporary.write_text(json.dumps(payload), encoding="utf-8")
                 temporary.replace(path)

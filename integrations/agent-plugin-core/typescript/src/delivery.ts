@@ -2,6 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync, rmSync, statSync, utimesSync, linkSync } from "node:fs";
 import { join } from "node:path";
 
+// A rejected write can cost model calls on every retry; an outage is caught up within this wait.
+const MAX_RETRY_MS = 3_600_000;
+
+/** Double the wait after every failure up to the cap; a job is never given up. */
+const retryDelay = (attempts: number): number => Math.min(MAX_RETRY_MS, 1000 * 2 ** attempts);
+
 /** Persist before HTTP. Receipts survive restart; a failed send is never discarded. */
 export class DurableDelivery<T> {
   private active?: Promise<void>;
@@ -59,7 +65,7 @@ export class DurableDelivery<T> {
           delete job.value;
         } catch {
           job.attempts++;
-          job.due = Date.now() + Math.min(300_000, 1000 * 2 ** Math.min(job.attempts, 8));
+          job.due = Date.now() + retryDelay(job.attempts);
           this.retry();
         }
         const temporary = path + "." + randomUUID() + ".tmp";

@@ -148,7 +148,11 @@ The self-hosted transport retains the official extraction and search core. Local
 workers serialize delivery with an OS file lock and retain pending input through
 outages and process exits. Local failures no longer expire after seven days or
 become terminal after five attempts. Successful batch receipts prevent replay of
-confirmed batches. Platform retry policy is unchanged. Session startup recalls
+confirmed batches. Every handoff of a session shares the backoff of its oldest
+unfinished packet, so waiting handoffs do not multiply requests. All durable
+queues double the retry interval up to one hour and never discard input; after a
+long outage, delivery can resume up to one hour late. Platform retry policy is
+unchanged. Session startup recalls
 bounded relevant references; a short or failed first prompt does not consume the
 next useful recall.
 

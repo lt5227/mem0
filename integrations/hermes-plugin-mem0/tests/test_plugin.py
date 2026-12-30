@@ -412,3 +412,46 @@ def test_shutdown_detaches_once_without_putting_credentials_in_arguments(plugin,
     finally:
         release.set()
         provider._sync_thread.join(timeout=6)
+
+
+def test_rejected_turn_waits_longer_each_time_and_is_still_delivered_later(plugin, monkeypatch, tmp_path):
+    durable = importlib.import_module(f"{plugin.__name__}._durable")
+    monkeypatch.setenv("MEM0_OUTBOX_DIR", str(tmp_path))
+    delivered, rejecting = [], [True]
+
+    def add(messages, **kwargs):
+        if rejecting[0]:
+            raise OSError("502 Bad Gateway")
+        delivered.append(messages)
+
+    provider = types.SimpleNamespace(
+        # A closed client ends the delivery thread after one job.
+        _backend=types.SimpleNamespace(add=add, _client=types.SimpleNamespace(is_closed=True)),
+        _host="http://local-test",
+        _user_id="test-owner",
+        _agent_id="hermes",
+        _channel="cli",
+        _sync_lock=threading.Lock(),
+        _sync_thread=None,
+        _record_success=lambda: None,
+        _record_failure=lambda: None,
+    )
+    assert durable.queue(provider, "confirmed convention", "confirmed response", "session")
+    provider._sync_thread.join(timeout=6)
+    path = next(tmp_path.rglob("*.json"))
+
+    def attempt(previous_attempts):
+        path.write_text(json.dumps({**json.loads(path.read_text()), "attempts": previous_attempts, "due": 0}))
+        before = durable.time.time()
+        durable.queue(provider)
+        provider._sync_thread.join(timeout=6)
+        return round(json.loads(path.read_text()).get("due", 0) - before)
+
+    waits = [attempt(count) for count in (7, 8, 9)]
+    assert waits[0] < waits[1] < waits[2]
+    # Thousands of failures must neither overflow the interval nor drop the turn.
+    assert attempt(5000) == 3600
+    rejecting[0] = False
+    attempt(5000)
+    assert [message["content"] for message in delivered[0]] == ["confirmed convention", "confirmed response"]
+    assert json.loads(path.read_text())["done"]
