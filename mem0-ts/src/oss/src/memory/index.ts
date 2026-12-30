@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from "uuid";
 import { createHash } from "crypto";
+import type { z } from "zod";
 import {
   MemoryConfig,
   MemoryConfigSchema,
@@ -22,6 +23,7 @@ import {
   getUpdateMemoryMessages,
   parseMessages,
   extractJson,
+  removeCodeBlocks,
   ADDITIVE_EXTRACTION_PROMPT,
   AGENT_CONTEXT_SUFFIX,
   AdditiveExtractionSchema,
@@ -29,7 +31,7 @@ import {
 } from "../prompts";
 import { DummyHistoryManager } from "../storage/DummyHistoryManager";
 import { Embedder } from "../embeddings/base";
-import { LLM } from "../llms/base";
+import { LLM, LLMResponse } from "../llms/base";
 import { Reranker } from "../rerankers/base";
 import { VectorStore } from "../vector_stores/base";
 import { ConfigManager } from "../config/manager";
@@ -89,6 +91,51 @@ export class LLMError extends Error {
     this.cause = options.cause;
     Object.setPrototypeOf(this, new.target.prototype);
   }
+}
+
+// How many times add() asks for an extraction before it reports a reply that
+// cannot be parsed as a failure.
+const EXTRACTION_ATTEMPTS = 2;
+
+// Models leave fields out, so no field of the schema is guaranteed here.
+type ExtractedMemory = Partial<
+  z.infer<typeof AdditiveExtractionSchema>["memory"][number]
+>;
+
+/**
+ * Returns the memories in an extraction reply, or throws if the reply is unusable.
+ *
+ * An empty reply counts as unusable. The prompt asks for `{"memory": []}` when
+ * nothing is worth storing, and providers return "" when the model gave no
+ * answer at all (blocked, truncated, or reasoning only).
+ */
+function parseExtractionResponse(
+  response: string | LLMResponse,
+): ExtractedMemory[] {
+  // Some adapters wrap the text in an LLMResponse even when no tools were sent.
+  const text =
+    (typeof response === "string" ? response : response?.content) ?? "";
+  const json = extractJson(text);
+  if (!json) {
+    throw new Error("the model returned an empty response");
+  }
+
+  let parsed = JSON.parse(json);
+  if (parsed?.memory === undefined) {
+    // For malformed JSON, extractJson() may return a nested fragment that parses,
+    // such as a single memory or an empty linked_memory_ids list. Parsing the
+    // whole reply tells the two apart: it throws if the reply is malformed.
+    parsed = JSON.parse(removeCodeBlocks(text));
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("expected a JSON object");
+  }
+
+  const memories = parsed.memory ?? [];
+  if (!Array.isArray(memories)) {
+    throw new Error('expected "memory" to be a list');
+  }
+  return memories;
 }
 
 // Entity params that must be passed via filters check both snake_case and camelCase
@@ -907,7 +954,7 @@ export class Memory {
       });
     }
 
-    // Phase 2: LLM extraction (single call)
+    // Phase 2: LLM extraction (single call, repeated once if the reply is unusable)
     const isAgentScoped = !!filters.agent_id && !filters.user_id;
     let systemPrompt = ADDITIVE_EXTRACTION_PROMPT;
     if (isAgentScoped) {
@@ -921,43 +968,35 @@ export class Memory {
       customInstructions: this.customInstructions,
     });
 
-    let response: string;
-    try {
-      response = (await this.llm.generateResponse(
-        [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
-        { type: "json_object" },
-      )) as string;
-    } catch (e) {
-      console.error("LLM extraction failed:", e);
-      throw new LLMError(`LLM extraction failed: ${e}`, { cause: e });
-    }
+    let extractedMemories: ExtractedMemory[] = [];
+    for (let attempt = 1; attempt <= EXTRACTION_ATTEMPTS; attempt++) {
+      let response: string | LLMResponse;
+      try {
+        response = await this.llm.generateResponse(
+          [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPrompt },
+          ],
+          { type: "json_object" },
+        );
+      } catch (e) {
+        console.error("LLM extraction failed:", e);
+        throw new LLMError(`LLM extraction failed: ${e}`, { cause: e });
+      }
 
-    // Parse response
-    let extractedMemories: Array<{
-      id?: string;
-      text?: string;
-      attributed_to?: string;
-      linked_memory_ids?: string[];
-    }> = [];
-    try {
-      const cleanResponse = extractJson(response);
-      if (cleanResponse && cleanResponse.trim()) {
-        try {
-          const parsed = AdditiveExtractionSchema.parse(
-            JSON.parse(cleanResponse),
-          );
-          extractedMemories = parsed.memory;
-        } catch {
-          const fallbackJson = extractJson(cleanResponse);
-          extractedMemories = JSON.parse(fallbackJson)?.memory ?? [];
+      // Parse response
+      try {
+        extractedMemories = parseExtractionResponse(response);
+        break;
+      } catch (e) {
+        console.error(
+          `Error parsing extraction response (attempt ${attempt}/${EXTRACTION_ATTEMPTS}):`,
+          e,
+        );
+        if (attempt === EXTRACTION_ATTEMPTS) {
+          throw new LLMError(`LLM extraction failed: ${e}`, { cause: e });
         }
       }
-    } catch (e) {
-      console.error("Error parsing extraction response:", e);
-      extractedMemories = [];
     }
 
     if (extractedMemories.length === 0) {
