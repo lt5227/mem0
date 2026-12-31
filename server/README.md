@@ -158,12 +158,41 @@ Once logged in, the dashboard exposes:
 - **Webhooks** — subscribe endpoints to memory lifecycle events, test deliveries, rotate signing secrets, and inspect delivery history.
 - **Analytics** — inspect request volume, success rate, latency, operation mix, and status codes across selectable time ranges.
 - **Export** — preview and download filtered memory data as JSON or CSV, or download the portable JSON Schema.
+- **Dream** — review, apply, or undo proposals that replace, merge, correct, or expire outdated memories, and choose whether confident ones apply on their own.
 - **API Keys** — create, label, and revoke per-user keys.
 - **Configuration** — runtime LLM and embedder override. Changes persist to the app database and reapply on restart, layered over the values from your `.env`.
 - **Settings** — account profile and password.
 
 The design and API boundaries for these local data tools are documented in
 [`LOCAL_DATA_TOOLS.md`](LOCAL_DATA_TOOLS.md).
+
+### Run the dashboard from an image
+
+`docker compose up` in `server/` already builds and starts the dashboard. To add it to
+a compose file of your own, build the image once:
+
+```bash
+docker build -t mem0-dashboard:local server/dashboard
+```
+
+Then add the service next to your API service, here called `mem0-server`:
+
+```yaml
+  mem0-dashboard:
+    image: mem0-dashboard:local
+    restart: unless-stopped
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8888 # the API as the browser reaches it
+      API_INTERNAL_URL: http://mem0-server:8000 # the API as this container reaches it
+      DASHBOARD_URL: http://localhost:3000 # the address you open in the browser
+    ports:
+      - "127.0.0.1:3000:3000"
+```
+
+Set the same `DASHBOARD_URL` on the API service: it is the only origin the API accepts
+browser requests from. On the dashboard it decides whether the login cookie is marked
+`Secure`. Without it the image assumes HTTPS, and browsers that drop such cookies on
+`http://localhost`, such as Safari, ask you to log in again after every reload.
 
 ## Telemetry
 
